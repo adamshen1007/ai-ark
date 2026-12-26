@@ -19,6 +19,11 @@ describe("acquisition path and content safety", () => {
     ["C:/secret", "PATH_ABSOLUTE"],
     ["docs\\secret.md", "PATH_BACKSLASH"],
     ["docs/%2e%2e/secret", "PATH_TRAVERSAL"],
+    ["docs/a%00b.md", "PATH_NULL_BYTE"],
+    ["docs/..%5csecret", "PATH_BACKSLASH"],
+    ["docs/..%5csecret", "PATH_TRAVERSAL"],
+    ["C%3a/secret", "PATH_ABSOLUTE"],
+    ["%2fetc/passwd", "PATH_ABSOLUTE"],
     ["docs//readme.md", "PATH_AMBIGUOUS_SEGMENT"],
     ["bad\0path", "PATH_NULL_BYTE"],
   ])("quarantines unsafe path %s", (path, reason) => {

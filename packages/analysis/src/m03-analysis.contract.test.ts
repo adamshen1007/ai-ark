@@ -808,4 +808,111 @@ describe("M03 provider-neutral analysis boundary", () => {
       attempt: { invalidityClass: "SEMANTIC_OR_POLICY" },
     });
   });
+
+  it("rejects invalid UTF-8 response bytes and enforces full limitation and permission citation schemas", () => {
+    const secondReferenceId = `src_${"7".repeat(64)}`;
+    const expandedContext = {
+      ...context,
+      sourceReferences: [
+        ...context.sourceReferences,
+        {
+          id: secondReferenceId,
+          excerptHashOrNull: "7".repeat(64),
+          excerptOrNull: "Limitation and permission evidence.",
+          sensitive: false,
+          ownership: "CANDIDATE_OWNED" as const,
+          normalizedPath: "SKILL.md",
+          locatorCanonicalBytes: "limitation-and-permission",
+          candidateIndependentFor: [
+            "SYNTHESIZE_LIMITATIONS",
+            "INFER_PERMISSIONS_FROM_STATIC_EVIDENCE",
+          ] as const,
+        },
+      ],
+    };
+    const operationInputs = buildM03OperationInputs(expandedContext);
+
+    expect(
+      validateM03RawAnalysisResponse({
+        ...expandedContext,
+        operationInputs,
+        ordinal: 0,
+        purpose: "PRIMARY",
+        priorInvalidOutputFingerprintOrNull: null,
+        rawResponseBytes: new Uint8Array([0xff, 0xfe]),
+      }),
+    ).toMatchObject({
+      status: "INVALID_OUTPUT",
+      repairable: true,
+      attempt: { invalidityClass: "SYNTACTIC_OR_SCHEMA_SHAPE" },
+    });
+
+    const malformedLimitation = validateM03RawAnalysisResponse({
+      ...expandedContext,
+      operationInputs,
+      ordinal: 0,
+      purpose: "PRIMARY",
+      priorInvalidOutputFingerprintOrNull: null,
+      rawResponseBytes: Buffer.from(
+        JSON.stringify({
+          schemaVersion: "m03-analysis-raw-v1",
+          proposals: [
+            {
+              kind: "FIELD_PROPOSAL",
+              localOrdinal: 0,
+              subOperation: "SYNTHESIZE_LIMITATIONS",
+              targetFieldKey: "limitations",
+              value: { kind: "SYNTHESIZED_LIMITATION", unexpected: true },
+              confidence: 0.9,
+              claimClass: "AI_INFERENCE",
+              sourceReferenceIds: [secondReferenceId],
+              warningCodes: [],
+            },
+          ],
+        }),
+      ),
+    });
+    expect(malformedLimitation).toMatchObject({
+      status: "INVALID_OUTPUT",
+      repairable: false,
+      attempt: { invalidityClass: "SEMANTIC_OR_POLICY" },
+    });
+
+    const mismatchedPermissionRefs = validateM03RawAnalysisResponse({
+      ...expandedContext,
+      operationInputs,
+      ordinal: 0,
+      purpose: "PRIMARY",
+      priorInvalidOutputFingerprintOrNull: null,
+      rawResponseBytes: Buffer.from(
+        JSON.stringify({
+          schemaVersion: "m03-analysis-raw-v1",
+          proposals: [
+            {
+              kind: "FIELD_PROPOSAL",
+              localOrdinal: 0,
+              subOperation: "INFER_PERMISSIONS_FROM_STATIC_EVIDENCE",
+              targetFieldKey: "permissions",
+              value: {
+                kind: "NETWORK_ACCESS",
+                evidenceLevel: "INFERRED",
+                scopeOrNull: null,
+                absenceClaim: false,
+                sourceReferenceIds: [referenceId],
+              },
+              confidence: 0.9,
+              claimClass: "AI_INFERENCE",
+              sourceReferenceIds: [secondReferenceId],
+              warningCodes: [],
+            },
+          ],
+        }),
+      ),
+    });
+    expect(mismatchedPermissionRefs).toMatchObject({
+      status: "INVALID_OUTPUT",
+      repairable: false,
+      attempt: { invalidityClass: "SEMANTIC_OR_POLICY" },
+    });
+  });
 });

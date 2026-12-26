@@ -135,15 +135,29 @@ function parseStringScalar(source: string): string | null {
 
 export function parseSkillFrontMatter(source: string): ParsedSkillFrontMatter {
   if (source.includes("\r")) return malformed();
-  const lines = source.split("\n");
-  if (lines[0] !== "---") return malformed();
-  const closingIndex = lines.indexOf("---", 1);
-  if (closingIndex < 0 || closingIndex + 1 > FRONT_MATTER_LIMIT_LINES) return malformed();
-  const block = lines.slice(0, closingIndex + 1).join("\n");
+  if (source !== "---" && !source.startsWith("---\n")) return malformed();
+  const lines: string[] = [];
+  let offset = 0;
+  let closingIndex = -1;
+  while (lines.length < FRONT_MATTER_LIMIT_LINES) {
+    const newline = source.indexOf("\n", offset);
+    const line = newline === -1 ? source.slice(offset) : source.slice(offset, newline);
+    const lineIndex = lines.length;
+    lines.push(line);
+    if (lineIndex > 0 && line === "---") {
+      closingIndex = lineIndex;
+      break;
+    }
+    if (newline === -1) break;
+    offset = newline + 1;
+  }
+  if (closingIndex < 0) return malformed();
+  const block = lines.join("\n");
   if (Buffer.byteLength(block, "utf8") > FRONT_MATTER_LIMIT_BYTES) return malformed();
 
   const fields: Record<string, string> = {};
-  for (const line of lines.slice(1, closingIndex)) {
+  for (let index = 1; index < closingIndex; index += 1) {
+    const line = lines[index] ?? "";
     if (line.trim().length === 0 || line.trimStart().startsWith("#")) continue;
     if (/^\s/u.test(line) || line === "---" || line === "...") return malformed();
     const match = line.matchAll(/^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/gu).next().value;
@@ -151,7 +165,12 @@ export function parseSkillFrontMatter(source: string): ParsedSkillFrontMatter {
     const key = match[1];
     const scalar = parseStringScalar(match[2] ?? "");
     if (key === undefined || scalar === null || Object.hasOwn(fields, key)) return malformed();
-    fields[key] = scalar;
+    Object.defineProperty(fields, key, {
+      value: scalar,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   if (Object.keys(fields).length === 0) return malformed();
   return { ok: true, fields };

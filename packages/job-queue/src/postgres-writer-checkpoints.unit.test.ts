@@ -95,4 +95,36 @@ describe("M01/M02 writer statement checkpoints", () => {
       "check",
     ]);
   });
+
+  it("handles trailing semicolons and keeps transaction checkpoints active across ROLLBACK TO SAVEPOINT", async () => {
+    const statements: string[] = [];
+    let checks = 0;
+    const raw = {
+      query: (sql: string) => {
+        statements.push(sql);
+        return Promise.resolve({ rows: [], rowCount: 0 });
+      },
+      release: () => undefined,
+    } as unknown as PoolClient;
+    const client = guardedWriterClient(raw, () => {
+      checks += 1;
+      return Promise.resolve();
+    });
+    await client.query("BEGIN;");
+    await client.query("SAVEPOINT sp1;");
+    await client.query("ROLLBACK TO SAVEPOINT sp1;");
+    await client.query("SELECT 1;");
+    await client.query("COMMIT;");
+    await client.query("SELECT 2;");
+    // SAVEPOINT (2) + ROLLBACK TO SAVEPOINT (2) + SELECT 1 (2) + COMMIT (1) = 7; SELECT 2 is outside tx (0)
+    expect(checks).toBe(7);
+    expect(statements).toEqual([
+      "BEGIN;",
+      "SAVEPOINT sp1;",
+      "ROLLBACK TO SAVEPOINT sp1;",
+      "SELECT 1;",
+      "COMMIT;",
+      "SELECT 2;",
+    ]);
+  });
 });

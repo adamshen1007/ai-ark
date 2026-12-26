@@ -4,7 +4,7 @@ import type {
   PermissionValueV1,
 } from "@ai-ark/contracts";
 
-import { createDocumentReference, type M03ProvenanceAuthority } from "./provenance.js";
+import { createDocumentReference, type M03ProvenanceAuthority, sha256Hex } from "./provenance.js";
 import { scanFrozenM01Lines } from "./source-lines.js";
 
 const rules = [
@@ -92,6 +92,7 @@ export function scanStaticPermissions(input: {
   readonly ownership: "CANDIDATE_OWNED" | "SHARED";
   readonly normalizedPath: string;
   readonly documentContent: string;
+  readonly documentContentHash?: string;
   readonly provenanceAuthority?: M03ProvenanceAuthority;
 }): readonly {
   readonly line: number;
@@ -102,6 +103,9 @@ export function scanStaticPermissions(input: {
 }[] {
   const group = languageGroup(input.normalizedPath);
   if (group === null) return [];
+  const applicableRules = rules.filter((rule) => rule.group === group || rule.group === "BOTH");
+  if (applicableRules.length === 0) return [];
+  const documentContentHash = input.documentContentHash ?? sha256Hex(input.documentContent);
   const found: {
     line: number;
     value: PermissionValueV1;
@@ -110,26 +114,29 @@ export function scanStaticPermissions(input: {
     sensitivity: ReturnType<typeof createDocumentReference>["sensitivity"];
   }[] = [];
   scanFrozenM01Lines(input.documentContent).forEach(({ content: line }, index) => {
-    for (const rule of rules) {
-      if (rule.group !== group && rule.group !== "BOTH") continue;
-      const matchCount = (line.normalize("NFC").match(rule.pattern) ?? []).length;
+    const normalizedLine = line.normalize("NFC");
+    let lineReference: ReturnType<typeof createDocumentReference> | undefined;
+    for (const rule of applicableRules) {
+      const matchCount = (normalizedLine.match(rule.pattern) ?? []).length;
+      if (matchCount === 0) continue;
+      lineReference ??= createDocumentReference({
+        ...input,
+        documentContentHash,
+        locator: {
+          type: "LINE_RANGE",
+          path: input.normalizedPath,
+          startLine: index + 1,
+          endLine: index + 1,
+        },
+        excerptCandidate: line,
+      });
+      const reference = lineReference.reference;
       for (let matchIndex = 0; matchIndex < matchCount; matchIndex += 1) {
-        const referenceResult = createDocumentReference({
-          ...input,
-          locator: {
-            type: "LINE_RANGE",
-            path: input.normalizedPath,
-            startLine: index + 1,
-            endLine: index + 1,
-          },
-          excerptCandidate: line,
-        });
-        const reference = referenceResult.reference;
         found.push({
           line: index + 1,
           reference,
-          warningCodes: referenceResult.warningCodes,
-          sensitivity: referenceResult.sensitivity,
+          warningCodes: lineReference.warningCodes,
+          sensitivity: lineReference.sensitivity,
           value: {
             kind: rule.kind,
             evidenceLevel: "CODE_INDICATED",

@@ -395,8 +395,10 @@ const SAFE_DATABASE_ERROR_CODES = new Set([
   "M04_DATABASE_CONFIGURATION_REQUIRED",
   "M04_DATABASE_SENTINEL_INVALID",
   "M04_DATABASE_SCHEMA_INVALID",
+  "M04_DATABASE_SCHEMA_GUARD_FAILED",
   "M04_DATABASE_OWNERSHIP_GUARD_FAILED",
   "M04_DATABASE_SENTINEL_MISMATCH",
+  "M04_IDEMPOTENCY_COLLATION_DRIFT",
   "M04_MIGRATION_LEDGER_DRIFT",
   "M04_MIGRATION_LEDGER_INCOMPLETE",
   "M04_SCHEMA_CATALOG_DRIFT",
@@ -406,6 +408,7 @@ const SAFE_DATABASE_ERROR_CODES = new Set([
   "M04_DATABASE_ROLE_CONFIGURATION_INVALID",
   "M04_DATABASE_ROLE_AUTHORITY_DRIFT",
   "M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+  "M05_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
 ]);
 
 export function safeDatabaseErrorCode(error, fallback) {
@@ -705,7 +708,7 @@ export async function expectedSchemaCatalog(
     await client.query("ROLLBACK");
     return catalog;
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   }
 }
@@ -723,7 +726,7 @@ export async function expectedM05SchemaCatalog(client, migration, m05LoginRole) 
     await client.query("ROLLBACK");
     return catalog;
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   }
 }

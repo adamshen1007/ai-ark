@@ -16,7 +16,11 @@ import {
   markdownBodyForDocument,
   parseMarkdownProfile,
 } from "./commands.js";
-import { scanFrozenM01Lines, skillFrontMatterBoundary } from "./source-lines.js";
+import {
+  frozenM01LineRange,
+  scanFrozenM01Lines,
+  skillFrontMatterBoundary,
+} from "./source-lines.js";
 import {
   canonicalJson,
   canonicalizeSpdx,
@@ -362,11 +366,26 @@ function isJsonCompatibleData(value: unknown): boolean {
   return false;
 }
 
-function parseSkillFrontMatter(content: string): {
-  readonly fields: Readonly<Record<string, unknown>>;
-} | null {
+const M03_FIELD_KEY_INDEX = new Map<M03FieldKey, number>(
+  M03_FIELD_KEYS.map((fieldKey, index) => [fieldKey, index]),
+);
+const ATTRIBUTION_BASIS_ORDER = new Map<string, number>([
+  ["SKILL_METADATA", 0],
+  ["MANIFEST_AUTHOR", 1],
+  ["MANIFEST_MAINTAINER", 2],
+  ["SOURCE_DECLARATION", 3],
+  ["PROVIDER_OWNER", 4],
+]);
+
+type SkillFrontMatterState =
+  | { readonly state: "NONE" }
+  | { readonly state: "INVALID" }
+  | { readonly state: "VALID"; readonly fields: Readonly<Record<string, unknown>> };
+
+function parseSkillFrontMatterState(content: string): SkillFrontMatterState {
   const boundary = skillFrontMatterBoundary("SKILL.md", content);
-  if (boundary.state !== "CLOSED") return null;
+  if (boundary.state === "NONE") return { state: "NONE" };
+  if (boundary.state !== "CLOSED") return { state: "INVALID" };
   try {
     const document = parseDocument(boundary.yamlContent, {
       version: "1.2",
@@ -377,7 +396,7 @@ function parseSkillFrontMatter(content: string): {
       resolveKnownTags: false,
       stringKeys: true,
     });
-    if (document.errors.length > 0 || document.warnings.length > 0) return null;
+    if (document.errors.length > 0 || document.warnings.length > 0) return { state: "INVALID" };
     const parseState = { prohibitedNode: false };
     visit(document, {
       Alias: () => {
@@ -397,7 +416,7 @@ function parseSkillFrontMatter(content: string): {
           parseState.prohibitedNode = true;
       },
     });
-    if (parseState.prohibitedNode) return null;
+    if (parseState.prohibitedNode) return { state: "INVALID" };
     const fields: unknown = document.toJS({ maxAliasCount: 0 });
     if (
       fields === null ||
@@ -406,17 +425,11 @@ function parseSkillFrontMatter(content: string): {
       containsInterpolation(fields) ||
       !isJsonCompatibleData(fields)
     )
-      return null;
-    return { fields: fields as Readonly<Record<string, unknown>> };
+      return { state: "INVALID" };
+    return { state: "VALID", fields: fields as Readonly<Record<string, unknown>> };
   } catch {
-    return null;
+    return { state: "INVALID" };
   }
-}
-
-function skillFrontMatterInvalid(content: string): boolean {
-  const boundary = skillFrontMatterBoundary("SKILL.md", content);
-  if (boundary.state === "NONE") return false;
-  return parseSkillFrontMatter(content) === null;
 }
 
 function hasDuplicateJsonObjectKeys(content: string): boolean {
@@ -1123,6 +1136,14 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
     }
     candidates.push(candidate);
   };
+  const documentHashByDoc = new WeakMap<M03SourceDocument, string>();
+  const documentHash = (document: M03SourceDocument): string => {
+    const cached = documentHashByDoc.get(document);
+    if (cached !== undefined) return cached;
+    const computed = sha256Hex(document.content);
+    documentHashByDoc.set(document, computed);
+    return computed;
+  };
   const sourceRef = (
     document: M03SourceDocument,
     locator: Parameters<typeof createDocumentReference>[0]["locator"],
@@ -1135,6 +1156,7 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
       ownership: document.ownership,
       locator,
       documentContent: document.content,
+      documentContentHash: documentHash(document),
       excerptCandidate: excerpt,
       provenanceAuthority,
     });
@@ -1295,10 +1317,11 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
     if (document.normalizedPath === "SKILL.md" || document.normalizedPath === "README.md") {
       const markdownBody = markdownBodyForDocument(document.normalizedPath, document.content);
       const isSkillDocument = document.normalizedPath === "SKILL.md";
-      const invalidSkillMetadata = isSkillDocument && skillFrontMatterInvalid(document.content);
-      const parsed =
-        isSkillDocument && !invalidSkillMetadata ? parseSkillFrontMatter(document.content) : null;
-      if (invalidSkillMetadata) {
+      const frontMatter = isSkillDocument
+        ? parseSkillFrontMatterState(document.content)
+        : ({ state: "NONE" } as const);
+      const parsed = frontMatter.state === "VALID" ? { fields: frontMatter.fields } : null;
+      if (frontMatter.state === "INVALID") {
         for (const key of [
           "canonical_skill_name",
           "creator_candidates",
@@ -1330,41 +1353,6 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
             canonicalJson(value),
             fieldKeys,
           );
-        const addSkillValue = (
-          fieldKey: M03FieldKey,
-          key: string,
-          value: unknown,
-          normalizedKey: string,
-        ) => {
-          const pointer = `/${key}`;
-          const reference = sourceRef(
-            document,
-            {
-              type: "DATA_POINTER",
-              path: "SKILL.md",
-              format: "YAML_FRONT_MATTER",
-              dataPointer: pointer,
-            },
-            canonicalJson(field(key)),
-          );
-          for (const warning of reference.warningCodes) warn(fieldKey, warning);
-          if (reference.warningCodes.length > 0) return;
-          addCandidate(
-            createCandidate({
-              fieldKey,
-              value,
-              normalizedKey,
-              extractorRefId: extractorByName.get("skill-metadata-v1")?.id ?? "",
-              supportNature: "EXACT",
-              claimClass:
-                fieldKey === "maintenance_signals" ? "REPOSITORY_METADATA" : "SOURCE_FACT",
-              sourceType: "SKILL_METADATA",
-              sourceReferenceIds: [reference.reference.id],
-              confidence: 1,
-              warningCodes: [],
-            }),
-          );
-        };
         const name = field("name");
         if (typeof name === "string") {
           const ref = sourceRef(
@@ -1684,18 +1672,29 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
               format: "YAML_FRONT_MATTER",
               dataPointer: "/deprecated",
             },
-            String(deprecated),
+            canonicalJson(deprecated),
           );
-          addSkillValue(
-            "maintenance_signals",
-            "deprecated",
-            {
-              kind: "EXPLICIT_DEPRECATION",
-              value: deprecated,
-              sourceReferenceIds: [ref.reference.id],
-            },
-            `struct:${sha256Hex(canonicalJson({ kind: "EXPLICIT_DEPRECATION", value: deprecated }))}`,
-          );
+          for (const warning of ref.warningCodes) warn("maintenance_signals", warning);
+          if (ref.warningCodes.length === 0) {
+            addCandidate(
+              createCandidate({
+                fieldKey: "maintenance_signals",
+                value: {
+                  kind: "EXPLICIT_DEPRECATION",
+                  value: deprecated,
+                  sourceReferenceIds: [ref.reference.id],
+                },
+                normalizedKey: `struct:${sha256Hex(canonicalJson({ kind: "EXPLICIT_DEPRECATION", value: deprecated }))}`,
+                extractorRefId: extractorByName.get("skill-metadata-v1")?.id ?? "",
+                supportNature: "EXACT",
+                claimClass: "REPOSITORY_METADATA",
+                sourceType: "SKILL_METADATA",
+                sourceReferenceIds: [ref.reference.id],
+                confidence: 1,
+                warningCodes: [],
+              }),
+            );
+          }
         } else if (deprecated !== undefined) {
           const ref = sourceRef(
             document,
@@ -1713,6 +1712,8 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
           warn("maintenance_signals", "DETERMINISTIC_DECLARATION_INVALID");
         }
       }
+      const lines = markdownBody.lines;
+      const markdown = parseMarkdownProfile(markdownBody.content, lines);
       const install = extractInstallationContexts({
         sourceSnapshotId: input.sourceSnapshotId,
         sourceEntryId: document.sourceEntryId,
@@ -1720,7 +1721,10 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
         ownership: document.ownership,
         normalizedPath: document.normalizedPath,
         documentContent: document.content,
+        documentContentHash: documentHash(document),
         markdownBodyContent: markdownBody.content,
+        markdownBodyLines: lines,
+        markdownProfile: markdown,
         absoluteLineOffset: markdownBody.absoluteLineOffset,
         absoluteByteOffset: markdownBody.absoluteByteOffset,
         provenanceAuthority,
@@ -1763,8 +1767,6 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
           }),
         );
       }
-      const lines = markdownBody.lines;
-      const markdown = parseMarkdownProfile(markdownBody.content);
       const absoluteLine = (localZeroBasedLine: number) =>
         markdownBody.absoluteLineOffset + localZeroBasedLine + 1;
       const atxHeadings = markdown.headings;
@@ -1787,6 +1789,7 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
             sourceDocumentId: document.sourceDocumentId,
             ownership: document.ownership,
             documentContent: document.content,
+            documentContentHash: documentHash(document),
             locator: {
               type: "LINE_RANGE",
               path: document.normalizedPath,
@@ -2965,7 +2968,7 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
         );
         warn("license", "UNSUPPORTED_LICENSE_IDENTIFIER");
       } else {
-        const firstLine = scanFrozenM01Lines(document.content)[0]?.content ?? "";
+        const firstLine = frozenM01LineRange(document.content, 1, 1) ?? "";
         const prefixed = firstLine.match(/^SPDX-License-Identifier: (.+)$/u);
         if (prefixed) {
           const expression = canonicalizeSpdx(prefixed[1] ?? "");
@@ -3061,7 +3064,7 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
         }),
       );
       const lines = scanFrozenM01Lines(document.content).map(({ content }) => content);
-      const headings = parseMarkdownProfile(document.content).headings;
+      const headings = parseMarkdownProfile(document.content, lines).headings;
       const firstNonTitle =
         headings[0]?.level === 1 ? (headings[1] ?? null) : (headings[0] ?? null);
       const rawLabel = firstNonTitle?.level === 2 ? firstNonTitle.label : null;
@@ -3140,6 +3143,7 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
       ownership: document.ownership,
       normalizedPath: document.normalizedPath,
       documentContent: document.content,
+      documentContentHash: documentHash(document),
       provenanceAuthority,
     })) {
       references.push(permission.reference);
@@ -3718,24 +3722,35 @@ export function extractDeterministic(input: DeterministicExtractionInput): {
       throw new Error("CONTENT_DERIVED_ID_COLLISION");
     referenceById.set(reference.id, reference);
   }
-  candidates.sort(
-    (left, right) =>
-      Buffer.from(left.fieldKey).compare(Buffer.from(right.fieldKey)) ||
-      Buffer.from(left.normalizedKey).compare(Buffer.from(right.normalizedKey)) ||
-      Buffer.from(canonicalJson(left.sourceReferenceIds)).compare(
-        Buffer.from(canonicalJson(right.sourceReferenceIds)),
-      ) ||
-      compareUnsignedUtf8(left.id, right.id),
-  );
-  conflicts.sort(
-    (left, right) =>
-      M03_FIELD_KEYS.indexOf(left.fieldKey) - M03_FIELD_KEYS.indexOf(right.fieldKey) ||
-      Buffer.from(left.reasonCode).compare(Buffer.from(right.reasonCode)) ||
-      Buffer.from(canonicalJson(left.candidateIds)).compare(
-        Buffer.from(canonicalJson(right.candidateIds)),
-      ) ||
-      compareUnsignedUtf8(left.id, right.id),
-  );
+  const sortedCandidates = candidates
+    .map((candidate) => ({
+      candidate,
+      refsCanonical: canonicalJson(candidate.sourceReferenceIds),
+    }))
+    .sort(
+      (left, right) =>
+        compareUnsignedUtf8(left.candidate.fieldKey, right.candidate.fieldKey) ||
+        compareUnsignedUtf8(left.candidate.normalizedKey, right.candidate.normalizedKey) ||
+        compareUnsignedUtf8(left.refsCanonical, right.refsCanonical) ||
+        compareUnsignedUtf8(left.candidate.id, right.candidate.id),
+    )
+    .map(({ candidate }) => candidate);
+  candidates.splice(0, candidates.length, ...sortedCandidates);
+  const sortedConflicts = conflicts
+    .map((conflict) => ({
+      conflict,
+      fieldIndex: M03_FIELD_KEY_INDEX.get(conflict.fieldKey) ?? -1,
+      candidateIdsCanonical: canonicalJson(conflict.candidateIds),
+    }))
+    .sort(
+      (left, right) =>
+        left.fieldIndex - right.fieldIndex ||
+        compareUnsignedUtf8(left.conflict.reasonCode, right.conflict.reasonCode) ||
+        compareUnsignedUtf8(left.candidateIdsCanonical, right.candidateIdsCanonical) ||
+        compareUnsignedUtf8(left.conflict.id, right.conflict.id),
+    )
+    .map(({ conflict }) => conflict);
+  conflicts.splice(0, conflicts.length, ...sortedConflicts);
   const supportReferenceIds = new Set([
     ...candidates.flatMap((candidate) => candidate.sourceReferenceIds),
     ...conflicts.flatMap((conflict) => conflict.sourceReferenceIds),
@@ -3812,18 +3827,11 @@ function stripValueProvenance(value: unknown): unknown {
 
 function fieldValueSortKey(fieldKey: M03FieldKey, value: unknown): string {
   const item = value as Readonly<Record<string, unknown>>;
-  const attributionBasis = [
-    "SKILL_METADATA",
-    "MANIFEST_AUTHOR",
-    "MANIFEST_MAINTAINER",
-    "SOURCE_DECLARATION",
-    "PROVIDER_OWNER",
-  ];
   switch (fieldKey) {
     case "creator_candidates":
     case "organization_candidates":
       return canonicalJson([
-        attributionBasis.indexOf(String(item.basis)),
+        ATTRIBUTION_BASIS_ORDER.get(String(item.basis)) ?? -1,
         item.normalizedHandleOrNull ?? "",
         item.displayName,
         item.sourceReferenceIds,
@@ -3920,9 +3928,10 @@ function deduplicateValues(
   }
   return [...grouped.values()]
     .map((values) => {
-      const first = [...values].sort((left, right) =>
-        compareUnsignedUtf8(canonicalJson(left), canonicalJson(right)),
-      )[0] as Readonly<Record<string, unknown>>;
+      const first = values
+        .map((value) => ({ value, canonical: canonicalJson(value) }))
+        .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))[0]
+        ?.value as Readonly<Record<string, unknown>>;
       const sourceReferenceIds = [
         ...new Set(
           values.flatMap((value) =>
@@ -3932,11 +3941,11 @@ function deduplicateValues(
           ),
         ),
       ].sort(compareUnsignedUtf8);
-      return { ...first, sourceReferenceIds };
+      const merged = { ...first, sourceReferenceIds };
+      return { merged, sortKey: fieldValueSortKey(fieldKey, merged) };
     })
-    .sort((left, right) =>
-      compareUnsignedUtf8(fieldValueSortKey(fieldKey, left), fieldValueSortKey(fieldKey, right)),
-    );
+    .sort((left, right) => compareUnsignedUtf8(left.sortKey, right.sortKey))
+    .map(({ merged }) => merged);
 }
 
 function positiveField(

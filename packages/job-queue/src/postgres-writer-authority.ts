@@ -1,40 +1,17 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 
 import type { PoolClient } from "pg";
 
-import { assertExactApplicationAcl } from "./postgres-acl-closure.js";
+import {
+  assertExactApplicationAcl,
+  loadM04RuntimePrivilegesManifest,
+} from "./postgres-acl-closure.js";
 import { expectedM02Functions, expectedM02Triggers } from "./postgres-m02-function-sources.js";
 import {
   M04_FUNCTION_NAMES,
   expectedM04FunctionSources,
   expectedM04Triggers,
 } from "./postgres-m04-function-sources.js";
-
-interface Manifest {
-  schemaVersion: string;
-  groups: readonly {
-    role: string;
-    relations: readonly { name: string; operations: readonly string[] }[];
-    functions: readonly string[];
-    sequences: readonly { name: string; operations: readonly string[] }[];
-  }[];
-}
-
-const manifestPromise = readFile(
-  new URL("../migrations/003_m04_runtime_privileges.json", import.meta.url),
-  "utf8",
-).then((bytes): Manifest => {
-  if (
-    createHash("sha256").update(bytes).digest("hex") !==
-    "09de293bd6132c124c086d4d3e75a357e6867383d36821602c53e5b496a8a991"
-  )
-    throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
-  const manifest = JSON.parse(bytes) as Manifest;
-  if (manifest.schemaVersion !== "M04_RUNTIME_PRIVILEGES_V2")
-    throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
-  return manifest;
-});
 
 const fail = (): never => {
   throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
@@ -65,7 +42,7 @@ export async function assertWriterAuthority(
     if (typeof peerLoginRole !== "string") throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
     const validatedPeerLoginRole = peerLoginRole;
     if (!/^[a-z][a-z0-9_]{0,62}$/u.test(validatedPeerLoginRole)) fail();
-    const manifest = await manifestPromise;
+    const manifest = await loadM04RuntimePrivilegesManifest();
     const writer = manifest.groups.find((group) => group.role === "M01_M02_WRITER_GROUP");
     if (writer === undefined || manifest.groups.length !== 2)
       throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");

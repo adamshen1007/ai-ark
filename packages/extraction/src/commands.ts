@@ -71,24 +71,20 @@ function scanPhysicalLines(content: string): readonly PhysicalLine[] {
     start = index + 1;
     startByte = endContentByte + Buffer.byteLength(terminator, "utf8");
   }
+  const tail = content.slice(start);
   result.push({
-    content: content.slice(start),
+    content: tail,
     terminator: "",
     startIndex: start,
     endContentIndex: content.length,
     startByte,
-    endContentByte: startByte + Buffer.byteLength(content.slice(start), "utf8"),
+    endContentByte: startByte + Buffer.byteLength(tail, "utf8"),
   });
   return result;
 }
 
 function markdownParserContent(content: string): string {
-  let result = "";
-  for (let index = 0; index < content.length; index += 1) {
-    const scalar = content[index] ?? "";
-    result += scalar === "\r" && content[index + 1] !== "\n" ? " " : scalar;
-  }
-  return result;
+  return content.replace(/\r(?!\n)/gu, " ");
 }
 
 export interface MarkdownBodyView {
@@ -147,7 +143,10 @@ function rawAtxHeading(line: string): { readonly level: number; readonly label: 
   return { level: (opening[1] ?? "").length, label };
 }
 
-export function parseMarkdownProfile(content: string): {
+export function parseMarkdownProfile(
+  content: string,
+  preScannedLines?: readonly string[],
+): {
   readonly headings: readonly MarkdownHeading[];
   readonly codeBlocks: readonly MarkdownCodeBlock[];
   readonly semanticRanges: readonly MarkdownSemanticRange[];
@@ -157,7 +156,7 @@ export function parseMarkdownProfile(content: string): {
   const headings: MarkdownHeading[] = [];
   const codeBlocks: MarkdownCodeBlock[] = [];
   const semanticRanges: MarkdownSemanticRange[] = [];
-  const lines = scanFrozenM01Lines(content).map(({ content: line }) => line);
+  const lines = preScannedLines ?? scanFrozenM01Lines(content).map(({ content: line }) => line);
   let blockQuoteDepth = 0;
   let listItemDepth = 0;
   const walker = document.walker();
@@ -213,13 +212,19 @@ export function parseMarkdownProfile(content: string): {
     for (const child of record.children ?? []) visitGfm(child, insideQuote);
   };
   visitGfm(gfmDocument, false);
-  const tableRanges = [...tableLines]
-    .sort((left, right) => left - right)
-    .map((line) => ({ startLine: line, endLine: line, blockKind: "TABLE_ROW" as const }));
-  const nonTableRanges = semanticRanges.filter(
-    ({ startLine, endLine }) =>
-      ![...tableLines].some((line) => line >= startLine && line <= endLine),
-  );
+  const sortedTableLines = [...tableLines].sort((left, right) => left - right);
+  const tableRanges = sortedTableLines.map((line) => ({
+    startLine: line,
+    endLine: line,
+    blockKind: "TABLE_ROW" as const,
+  }));
+  const nonTableRanges =
+    sortedTableLines.length === 0
+      ? semanticRanges
+      : semanticRanges.filter(({ startLine, endLine }) => {
+          if (startLine === endLine) return !tableLines.has(startLine);
+          return !sortedTableLines.some((line) => line >= startLine && line <= endLine);
+        });
   return { headings, codeBlocks, semanticRanges: [...nonTableRanges, ...tableRanges] };
 }
 
@@ -247,9 +252,8 @@ function commandSafety(text: string): ExactCommandV1["safetyIndicators"] {
 
 function finiteTokenizationAccepts(text: string): boolean {
   let state: "NORMAL" | "SINGLE" | "DOUBLE" | "ESCAPED_NORMAL" | "ESCAPED_DOUBLE" = "NORMAL";
-  const scalars = Array.from(text);
-  for (let index = 0; index < scalars.length; index += 1) {
-    const scalar = scalars[index] ?? "";
+  for (let index = 0; index < text.length; index += 1) {
+    const scalar = text[index] ?? "";
     if (scalar === "\0") return false;
     if (state === "ESCAPED_NORMAL") {
       state = "NORMAL";
@@ -272,7 +276,7 @@ function finiteTokenizationAccepts(text: string): boolean {
     else if (scalar === "'") state = "SINGLE";
     else if (scalar === '"') state = "DOUBLE";
     else if (scalar === "&") {
-      if (scalars[index + 1] !== "&") return false;
+      if (text[index + 1] !== "&") return false;
       index += 1;
     }
   }
@@ -286,7 +290,10 @@ export function extractInstallationContexts(input: {
   readonly ownership: "CANDIDATE_OWNED" | "SHARED";
   readonly normalizedPath: string;
   readonly documentContent: string;
+  readonly documentContentHash?: string;
   readonly markdownBodyContent?: string;
+  readonly markdownBodyLines?: readonly string[];
+  readonly markdownProfile?: ReturnType<typeof parseMarkdownProfile>;
   readonly absoluteLineOffset?: number;
   readonly absoluteByteOffset?: number;
   readonly provenanceAuthority?: M03ProvenanceAuthority;
@@ -318,14 +325,17 @@ export function extractInstallationContexts(input: {
   for (const [physicalLineIndex, frozenLine] of physicalToFrozenLine.entries())
     if (!firstPhysicalLineByFrozenLine.has(frozenLine))
       firstPhysicalLineByFrozenLine.set(frozenLine, physicalLineIndex);
-  const lines = scanFrozenM01Lines(markdownContent).map(({ content: line }) => line);
-  const structure = parseMarkdownProfile(markdownContent);
+  const lines =
+    input.markdownBodyLines ?? scanFrozenM01Lines(markdownContent).map(({ content: line }) => line);
+  const structure = input.markdownProfile ?? parseMarkdownProfile(markdownContent, lines);
+  const documentContentHash = input.documentContentHash ?? sha256Hex(input.documentContent);
   const referenceInput = {
     sourceSnapshotId: input.sourceSnapshotId,
     sourceEntryId: input.sourceEntryId,
     sourceDocumentId: input.sourceDocumentId,
     ownership: input.ownership,
     documentContent: input.documentContent,
+    documentContentHash,
     ...(input.provenanceAuthority === undefined
       ? {}
       : { provenanceAuthority: input.provenanceAuthority }),

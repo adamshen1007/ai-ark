@@ -1,5 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const allowed = new Map([
   ["@ai-ark/analysis", new Set(["@ai-ark/classification", "@ai-ark/contracts"])],
@@ -41,12 +42,12 @@ const allowed = new Map([
   ["@ai-ark/observability", new Set()],
 ]);
 
-const packageRoot = new URL("../packages/", import.meta.url);
+const packageRoot = fileURLToPath(new URL("../packages/", import.meta.url));
 const directories = await readdir(packageRoot, { withFileTypes: true });
 const failures = [];
 
 for (const directory of directories.filter((entry) => entry.isDirectory())) {
-  const manifestPath = join(packageRoot.pathname, directory.name, "package.json");
+  const manifestPath = join(packageRoot, directory.name, "package.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const declared = {
     ...manifest.dependencies,

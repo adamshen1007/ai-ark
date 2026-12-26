@@ -157,6 +157,7 @@ export function createDocumentReference(input: {
   readonly ownership: "CANDIDATE_OWNED" | "SHARED";
   readonly locator: OrdinaryLocator;
   readonly documentContent: string;
+  readonly documentContentHash?: string;
   readonly excerptCandidate: string | null;
   readonly provenanceAuthority?: M03ProvenanceAuthority;
 }): {
@@ -188,11 +189,12 @@ export function createDocumentReference(input: {
     !excerptSensitivity.contactMatch &&
     (excerptCandidate === null || !excerptMustBeWithheld(excerptCandidate)) &&
     input.locator.type !== "TREE_PATH";
-  const excerpt = excerptAllowed
-    ? Array.from(excerptCandidate ?? "")
-        .slice(0, 2000)
-        .join("") || null
-    : null;
+  const excerpt =
+    !excerptAllowed || excerptCandidate === null || excerptCandidate.length === 0
+      ? null
+      : excerptCandidate.length <= 2000
+        ? excerptCandidate
+        : Array.from(excerptCandidate).slice(0, 2000).join("") || null;
   const identity = {
     kind: "DOCUMENT" as const,
     sourceSnapshotId: input.sourceSnapshotId,
@@ -200,7 +202,7 @@ export function createDocumentReference(input: {
     sourceDocumentId: input.sourceDocumentId,
     ownership: input.ownership,
     locator: privacy.locator,
-    contentHash: sha256Hex(input.documentContent),
+    contentHash: input.documentContentHash ?? sha256Hex(input.documentContent),
   };
   const reference = {
     ...identity,

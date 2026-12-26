@@ -5,7 +5,8 @@
     "outDir": "dist",
     "declaration": true,
     "declarationMap": true,
-    "sourceMap": false
+    "sourceMap": false,
+    "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "exclude": ["src/**/*.test.ts"]
 }

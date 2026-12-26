@@ -9,6 +9,11 @@
     { "path": "./packages/object-storage" },
     { "path": "./packages/job-queue" },
     { "path": "./packages/observability" },
+    { "path": "./packages/analysis" },
+    { "path": "./packages/classification" },
+    { "path": "./packages/identity" },
+    { "path": "./packages/extraction" },
+    { "path": "./packages/evidence" },
     { "path": "./packages/draft-generation" }
   ]
 }

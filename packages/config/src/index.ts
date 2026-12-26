@@ -26,11 +26,32 @@ export function parseEnvironment(input: Readonly<Record<string, string | undefin
   });
 }
 
+const sensitiveKeyPattern = /(?:TOKEN|API_KEY|SECRET|PASSWORD)$/u;
+const urlKeys = new Set(["DATABASE_URL", "OBJECT_STORAGE_ENDPOINT"]);
+
+function redactUrlCredentials(value: string): string {
+  try {
+    const parsed = new URL(value);
+    if (parsed.username === "" && parsed.password === "") return value;
+    if (parsed.username !== "") parsed.username = "***";
+    if (parsed.password !== "") parsed.password = "***";
+    return parsed.toString();
+  } catch {
+    return "[REDACTED]";
+  }
+}
+
 export function redactedEnvironment(environment: Environment): Readonly<Record<string, string>> {
   const redacted: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
     if (value === undefined) continue;
-    redacted[key] = key.endsWith("TOKEN") || key.endsWith("API_KEY") ? "[REDACTED]" : value;
+    if (sensitiveKeyPattern.test(key)) {
+      redacted[key] = "[REDACTED]";
+    } else if (urlKeys.has(key)) {
+      redacted[key] = redactUrlCredentials(value);
+    } else {
+      redacted[key] = value;
+    }
   }
   return redacted;
 }

@@ -3,31 +3,35 @@ import { readFile } from "node:fs/promises";
 
 import type { PoolClient } from "pg";
 
-interface ManifestGroup {
+export interface M04RuntimePrivilegesManifestGroup {
   role: "M01_M02_WRITER_GROUP" | "M04_RUNTIME_GROUP";
   relations: readonly { name: string; operations: readonly string[] }[];
   functions: readonly string[];
   sequences: readonly { name: string; operations: readonly string[] }[];
 }
 
-interface Manifest {
+export interface M04RuntimePrivilegesManifest {
   schemaVersion: string;
-  groups: readonly ManifestGroup[];
+  groups: readonly M04RuntimePrivilegesManifestGroup[];
 }
 
 const manifestPromise = readFile(
   new URL("../migrations/003_m04_runtime_privileges.json", import.meta.url),
-).then((bytes): Manifest => {
+).then((bytes): M04RuntimePrivilegesManifest => {
   if (
     createHash("sha256").update(bytes).digest("hex") !==
     "09de293bd6132c124c086d4d3e75a357e6867383d36821602c53e5b496a8a991"
   )
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
-  const manifest = JSON.parse(bytes.toString("utf8")) as Manifest;
+  const manifest = JSON.parse(bytes.toString("utf8")) as M04RuntimePrivilegesManifest;
   if (manifest.schemaVersion !== "M04_RUNTIME_PRIVILEGES_V2" || manifest.groups.length !== 2)
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
   return manifest;
 });
+
+export function loadM04RuntimePrivilegesManifest(): Promise<M04RuntimePrivilegesManifest> {
+  return manifestPromise;
+}
 
 const fail = (): never => {
   throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");

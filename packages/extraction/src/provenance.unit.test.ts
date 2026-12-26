@@ -397,4 +397,31 @@ describe("M03 provenance and inert-source safety", () => {
     expect(result.state).toBe("UNSAFE_OR_AMBIGUOUS");
     expect(result.paths).toHaveLength(2);
   });
+
+  it("produces identical document references with precomputed content hashes and handles edge line ranges", () => {
+    const content = "line1\r\nline2\nline3";
+    const hash = createHash("sha256").update(content).digest("hex");
+    const direct = createDocumentReference({
+      ...baseDocument,
+      locator: { type: "LINE_RANGE", path: "README.md", startLine: 2, endLine: 3 },
+      documentContent: content,
+      excerptCandidate: null,
+    });
+    const prehashed = createDocumentReference({
+      ...baseDocument,
+      locator: { type: "LINE_RANGE", path: "README.md", startLine: 2, endLine: 3 },
+      documentContent: content,
+      documentContentHash: hash,
+      excerptCandidate: null,
+    });
+    expect(prehashed).toEqual(direct);
+
+    const outOfRange = createDocumentReference({
+      ...baseDocument,
+      locator: { type: "LINE_RANGE", path: "README.md", startLine: 10, endLine: 10 },
+      documentContent: content,
+      excerptCandidate: null,
+    });
+    expect(outOfRange.reference.excerptOrNull).toBeNull();
+  });
 });

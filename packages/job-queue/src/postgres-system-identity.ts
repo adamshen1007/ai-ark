@@ -4967,7 +4967,7 @@ export class PostgresSystemIdentityAdapter {
         await rejectionClient.query("SET CONSTRAINTS ALL IMMEDIATE");
       await rejectionClient.query("COMMIT");
     } catch (rejectionError) {
-      await rejectionClient.query("ROLLBACK");
+      await rejectionClient.query("ROLLBACK").catch(() => undefined);
       throw rejectionError;
     } finally {
       rejectionClient.release();

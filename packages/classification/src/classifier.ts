@@ -1,4 +1,8 @@
-import type { EntryDisposition, RepositoryClassification } from "@ai-ark/contracts";
+import {
+  compareUnsignedUtf8,
+  type EntryDisposition,
+  type RepositoryClassification,
+} from "@ai-ark/contracts";
 import { Parser, type Node as CommonMarkNode } from "commonmark";
 
 import { normalizeIdentityToken, parseSkillFrontMatter } from "./parser-profile.js";
@@ -75,8 +79,7 @@ export interface ClassificationInput {
   readonly caseOrPathCollision?: boolean;
 }
 
-const byteSort = (values: Iterable<string>) =>
-  [...values].sort((left, right) => Buffer.from(left).compare(Buffer.from(right)));
+const byteSort = (values: Iterable<string>) => [...values].sort(compareUnsignedUtf8);
 const segments = (path: string) => path.split("/");
 export const isExcludedPath = (path: string) =>
   segments(path).some((segment) => EXCLUDED_SEGMENTS.has(segment.toLowerCase()));
@@ -221,7 +224,7 @@ export function classifyRepository(input: ClassificationInput): ClassificationRe
     if (
       !isSafeNormalizedPath(file.normalizedPath) ||
       observedPaths.has(file.normalizedPath) ||
-      (observedCaseFoldedPaths.has(foldedPath) && !observedPaths.has(file.normalizedPath))
+      observedCaseFoldedPaths.has(foldedPath)
     ) {
       invalidInventory = true;
     }
@@ -289,7 +292,7 @@ export function classifyRepository(input: ClassificationInput): ClassificationRe
     return result("UNSUPPORTED", [], declarations, evidence, warnings, reasons);
   }
 
-  declarations.sort((left, right) => Buffer.from(left.path).compare(Buffer.from(right.path)));
+  declarations.sort((left, right) => compareUnsignedUtf8(left.path, right.path));
   const roots = byteSort(new Set(declarations.map((declaration) => declaration.root)));
   const namesByRoot = new Map<string, Set<string>>();
   for (const declaration of declarations) {
@@ -309,16 +312,13 @@ export function classifyRepository(input: ClassificationInput): ClassificationRe
   let hasCollectionIndex = false;
   const repositoryIndexes = input.files
     .filter((file) => ["README.md", "SKILLS.md"].includes(file.normalizedPath))
-    .sort((left, right) =>
-      Buffer.from(left.normalizedPath).compare(Buffer.from(right.normalizedPath)),
-    );
+    .sort((left, right) => compareUnsignedUtf8(left.normalizedPath, right.normalizedPath));
   for (const file of repositoryIndexes) {
     if (
       file.disposition !== "ACQUIRED" ||
       file.entryKind !== "file" ||
       !hasVerifiedHash(file) ||
-      file.utf8Text === undefined ||
-      !["README.md", "SKILLS.md"].includes(file.normalizedPath)
+      file.utf8Text === undefined
     )
       continue;
     const parsed = collectionLinks(file.utf8Text);

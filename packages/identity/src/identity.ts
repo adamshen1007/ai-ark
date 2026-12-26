@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 
 import {
@@ -130,12 +131,34 @@ export function isUnicode151Scalar(codePoint: number): boolean {
     (codePoint >= 0xd800 && codePoint <= 0xdfff)
   )
     return false;
-  return !postUnicode151Ranges.some(([start, end]) => codePoint >= start && codePoint <= end);
+  if (codePoint < 0x088f) return true;
+  let low = 0;
+  let high = postUnicode151Ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const range = postUnicode151Ranges[middle];
+    if (range === undefined) break;
+    if (codePoint < range[0]) high = middle - 1;
+    else if (codePoint > range[1]) low = middle + 1;
+    else return false;
+  }
+  return true;
 }
 
 function assertUnicode151(value: string): void {
-  if (Array.from(value).some((character) => !isUnicode151Scalar(character.codePointAt(0) ?? -1))) {
-    throw new TypeError("Unicode 15.1 policy violation");
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    let codePoint = unit;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        codePoint = ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        index += 1;
+      }
+    }
+    if (!isUnicode151Scalar(codePoint)) {
+      throw new TypeError("Unicode 15.1 policy violation");
+    }
   }
 }
 
@@ -224,10 +247,11 @@ export function createExternalIdentifierKey(input: ExternalIdentifierKeyInput) {
     normalizedValue,
     normalizationPolicyVersion: input.normalizationPolicyVersion,
   } as const;
+  const canonicalPayload = canonicalM02JsonBytes(payload);
   return {
     payload,
-    canonicalPayload: canonicalM02JsonBytes(payload),
-    fingerprint: fingerprintM02Payload(payload),
+    canonicalPayload,
+    fingerprint: createHash("sha256").update(canonicalPayload).digest("hex"),
   };
 }
 
@@ -515,25 +539,26 @@ const reviewerCommands = new Set<IdentityManualResolutionCommand>([
   "REPLACE_M02_JOB",
 ]);
 
+const knownCommands = new Set<IdentityManualResolutionCommand>([
+  "CREATE_RESOURCE",
+  "ATTACH_NEW_VERSION",
+  "MARK_FORK",
+  "MARK_MIRROR",
+  "MARK_DUPLICATE",
+  "REJECT_CANDIDATE",
+  "SPLIT_ROOTS",
+  "MERGE_ROOTS",
+  "OVERRIDE_NON_SKILL",
+  "REQUEST_CLARIFICATION",
+  "RESOLVE_AMBIGUITY",
+  "REPLACE_M02_JOB",
+]);
+
 export function authorizeCommand(
   role: Role,
   command: IdentityManualResolutionCommand,
   replacementAuthorized = false,
 ): boolean {
-  const knownCommands = new Set<IdentityManualResolutionCommand>([
-    "CREATE_RESOURCE",
-    "ATTACH_NEW_VERSION",
-    "MARK_FORK",
-    "MARK_MIRROR",
-    "MARK_DUPLICATE",
-    "REJECT_CANDIDATE",
-    "SPLIT_ROOTS",
-    "MERGE_ROOTS",
-    "OVERRIDE_NON_SKILL",
-    "REQUEST_CLARIFICATION",
-    "RESOLVE_AMBIGUITY",
-    "REPLACE_M02_JOB",
-  ]);
   if (!knownCommands.has(command)) return false;
   if (command === "REPLACE_M02_JOB")
     return replacementAuthorized && ["ADMIN", "EDITOR", "TECHNICAL_REVIEWER"].includes(role);

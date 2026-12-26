@@ -1,4 +1,4 @@
-import type { RepositoryClassification } from "@ai-ark/contracts";
+import { compareUnsignedUtf8, type RepositoryClassification } from "@ai-ark/contracts";
 
 import { fingerprintM02Payload } from "./fingerprints.js";
 
@@ -33,8 +33,7 @@ export interface RepositoryCandidateGroup {
   readonly supersedesGroupId: string | null;
 }
 
-const byteSort = (values: Iterable<string>) =>
-  [...values].sort((left, right) => Buffer.from(left).compare(Buffer.from(right)));
+const byteSort = (values: Iterable<string>) => [...values].sort(compareUnsignedUtf8);
 
 export function buildRepositoryCandidateGroup(input: {
   readonly id: string;
