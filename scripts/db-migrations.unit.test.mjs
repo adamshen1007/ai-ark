@@ -72,6 +72,13 @@ describe("M04 database command safety", () => {
     expect(safeDatabaseErrorCode(new Error("M04_SCHEMA_CATALOG_DRIFT"), "fallback")).toBe(
       "M04_SCHEMA_CATALOG_DRIFT",
     );
+    for (const code of [
+      "M04_DATABASE_SCHEMA_GUARD_FAILED",
+      "M04_IDEMPOTENCY_COLLATION_DRIFT",
+      "M05_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+    ]) {
+      expect(safeDatabaseErrorCode(new Error(code), "fallback")).toBe(code);
+    }
   });
 
   it("accepts only exact non-system PostgreSQL schema identifiers", () => {

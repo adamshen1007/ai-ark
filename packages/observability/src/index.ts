@@ -19,15 +19,23 @@ export interface AcquisitionTelemetry {
   readonly failureCode?: string;
 }
 
-const secretKey = /authorization|cookie|credential|password|secret|token/iu;
+const secretKey =
+  /authorization|cookie|credential|password|secret|token|api[_-]?key|private[_-]?key|database[_-]?url|dsn/iu;
 const sourceKey = /bytes|content|excerpt|raw|sourceText/iu;
+const participantKey = /email|participant|contact|phone/iu;
 
 export function redactTelemetryFields(
   value: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, string | number | null>> {
   const safe: Record<string, string | number | null> = {};
   for (const [key, field] of Object.entries(value)) {
-    if (secretKey.test(key) || sourceKey.test(key) || field === undefined) continue;
+    if (
+      secretKey.test(key) ||
+      sourceKey.test(key) ||
+      participantKey.test(key) ||
+      field === undefined
+    )
+      continue;
     if (typeof field === "string" || typeof field === "number" || field === null) safe[key] = field;
   }
   return safe;

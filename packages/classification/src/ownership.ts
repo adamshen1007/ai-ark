@@ -1,3 +1,5 @@
+import { compareUnsignedUtf8 } from "@ai-ark/contracts";
+
 import { isExcludedPath, type ClassificationFile } from "./classifier.js";
 
 export interface SharedAssociation {
@@ -24,8 +26,7 @@ export type OwnershipResult =
     };
 
 const SHARED_FILES = new Set(["README.md", "LICENSE", "LICENSE.md", "CHANGELOG.md", "SECURITY.md"]);
-const sort = (values: Iterable<string>) =>
-  [...values].sort((left, right) => Buffer.from(left).compare(Buffer.from(right)));
+const sort = (values: Iterable<string>) => [...values].sort(compareUnsignedUtf8);
 const depth = (root: string) => (root === "." ? 0 : root.split("/").length);
 const owns = (path: string, root: string) =>
   root === "." || path === root || path.startsWith(`${root}/`);
@@ -63,6 +64,7 @@ export function resolveCandidateOwnership(input: {
     sharedByPath.set(association.repositoryPath, associatedRoots);
   }
 
+  const rootsByDepthDesc = [...roots].sort((left, right) => depth(right) - depth(left));
   const owned = new Map(roots.map((root) => [root, new Set<string>()]));
   const shared = new Map(roots.map((root) => [root, new Set<string>()]));
   const excluded = new Set<string>();
@@ -81,9 +83,7 @@ export function resolveCandidateOwnership(input: {
       for (const root of sharedRoots) shared.get(root)?.add(file.normalizedPath);
       continue;
     }
-    const owner = [...roots]
-      .filter((root) => owns(file.normalizedPath, root))
-      .sort((left, right) => depth(right) - depth(left))[0];
+    const owner = rootsByDepthDesc.find((root) => owns(file.normalizedPath, root));
     if (owner === undefined) excluded.add(file.normalizedPath);
     else owned.get(owner)?.add(file.normalizedPath);
   }

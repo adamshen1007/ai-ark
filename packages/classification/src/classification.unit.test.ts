@@ -118,6 +118,22 @@ describe("parser-profile-v1", () => {
       reasonCode: "MALFORMED_FRONT_MATTER",
     });
   });
+
+  it("defines __proto__ safely as an own property without prototype pollution and rejects duplicates", () => {
+    const parsed = parseSkillFrontMatter("---\nname: safe\n__proto__: inert\n---\n");
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(Object.getPrototypeOf(parsed.fields)).toBe(Object.prototype);
+      expect(Object.hasOwn(parsed.fields, "__proto__")).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(parsed.fields, "__proto__")?.value).toBe("inert");
+    }
+    expect(
+      parseSkillFrontMatter("---\nname: safe\n__proto__: one\n__proto__: two\n---\n"),
+    ).toMatchObject({
+      ok: false,
+      reasonCode: "MALFORMED_FRONT_MATTER",
+    });
+  });
 });
 
 describe("deterministic repository classification", () => {

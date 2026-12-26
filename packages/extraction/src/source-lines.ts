@@ -57,12 +57,36 @@ export function frozenM01LineRange(
   startLine: number,
   endLine: number,
 ): string | null {
-  if (endLine < startLine) return null;
-  const lines = scanFrozenM01Lines(content);
-  const first = lines[startLine - 1];
-  const last = lines[endLine - 1];
-  if (first === undefined || last === undefined) return null;
-  return content.slice(first.startIndex, last.endContentIndex) || null;
+  if (
+    content === "" ||
+    !Number.isInteger(startLine) ||
+    !Number.isInteger(endLine) ||
+    startLine < 1 ||
+    endLine < startLine
+  )
+    return null;
+  let lineNumber = 1;
+  let lineStart = 0;
+  let rangeStart = -1;
+  for (
+    let lfIndex = content.indexOf("\n");
+    lfIndex >= 0;
+    lfIndex = content.indexOf("\n", lfIndex + 1)
+  ) {
+    if (lineNumber === startLine) rangeStart = lineStart;
+    if (lineNumber === endLine) {
+      const endContentIndex =
+        lfIndex > lineStart && content[lfIndex - 1] === "\r" ? lfIndex - 1 : lfIndex;
+      return content.slice(rangeStart, endContentIndex) || null;
+    }
+    lineStart = lfIndex + 1;
+    lineNumber += 1;
+  }
+  if (lineNumber === startLine) rangeStart = lineStart;
+  if (lineNumber === endLine && rangeStart >= 0) {
+    return content.slice(rangeStart, content.length) || null;
+  }
+  return null;
 }
 
 export type SkillFrontMatterBoundary =

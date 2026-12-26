@@ -189,10 +189,9 @@ export function projectEvidenceBinding(
     if (existing) existing.push(link);
     else linksByClaim.set(link.claimId, [link]);
   }
+  const fieldByKey = new Map(bundle.fields.map((field) => [field.fieldKey, field]));
   const requirements = M04_MATERIAL_REQUIREMENTS_V1.map(([key, fieldKeys]) => {
-    const matchingFields = fieldKeys.map((fieldKey) =>
-      bundle.fields.find((field) => field.fieldKey === fieldKey),
-    );
+    const matchingFields = fieldKeys.map((fieldKey) => fieldByKey.get(fieldKey));
     if (matchingFields.some((field) => field === undefined))
       throw new Error("M04_FIELD_REGISTRY_INCOMPLETE");
     const typedFields = matchingFields.filter(
@@ -297,18 +296,30 @@ function malformed(
   };
 }
 
-function mismatchResult(
-  requestFingerprint: string,
+export function findEvidenceLineageMismatch(
   request: EvidenceBindingRequestV1,
-  bundle: StructuredExtractionBundleV2,
-): EvidenceBindingResultV1 {
-  const recomputedOutputFingerprint = recomputeM03OutputFingerprint(bundle);
+  bundle: Pick<
+    StructuredExtractionBundleV2,
+    "extractionId" | "outputFingerprint" | "expectedPredecessorState"
+  > & {
+    readonly m02: Pick<
+      StructuredExtractionBundleV2["m02"],
+      "resourceIdentityId" | "resourceVersionIdentityId" | "sourceSnapshotId" | "sourceRevision"
+    >;
+  },
+  recomputedOutputFingerprint: string,
+): readonly [keyof EvidenceBindingRequestV1, unknown, unknown] | undefined {
   const orderedChecks: readonly [keyof EvidenceBindingRequestV1, unknown, unknown][] = [
     ["extractionId", request.extractionId, bundle.extractionId],
     [
       "expectedM03OutputFingerprint",
       request.expectedM03OutputFingerprint,
       recomputedOutputFingerprint,
+    ],
+    [
+      "expectedM03OutputFingerprint",
+      request.expectedM03OutputFingerprint,
+      bundle.outputFingerprint,
     ],
     [
       "expectedResourceIdentityId",
@@ -324,13 +335,24 @@ function mismatchResult(
     ["expectedSourceRevision", request.expectedSourceRevision, bundle.m02.sourceRevision],
     ["expectedPredecessorState", request.expectedPredecessorState, bundle.expectedPredecessorState],
   ];
-  const mismatch = orderedChecks.find(
+  return orderedChecks.find(
     ([, expectedValue, actualValue]) =>
       canonicalJsonM03(expectedValue) !== canonicalJsonM03(actualValue),
   );
-  const fallback = orderedChecks[0];
-  if (fallback === undefined) throw new Error("M04_LINEAGE_CHECK_REGISTRY_EMPTY");
-  const [field, expectedValue, actualValue] = mismatch ?? fallback;
+}
+
+function mismatchResult(
+  requestFingerprint: string,
+  request: EvidenceBindingRequestV1,
+  bundle: StructuredExtractionBundleV2,
+  recomputedOutputFingerprint: string,
+): EvidenceBindingResultV1 {
+  const mismatch = findEvidenceLineageMismatch(request, bundle, recomputedOutputFingerprint);
+  const [field, expectedValue, actualValue] = mismatch ?? [
+    "extractionId" as const,
+    request.extractionId,
+    bundle.extractionId,
+  ];
   const expected = sha256(canonicalJsonM03(expectedValue));
   const actual = sha256(canonicalJsonM03(actualValue));
   const [code, stage, subjectKind] = M04_TERMINAL_DIAGNOSTIC_RULES_V1.LINEAGE_MISMATCH;
@@ -486,8 +508,12 @@ export class EvidenceBindingServiceV1 {
         bound.observed,
         bound.limit,
       );
+    const logicalProjection = m03LogicalProjection(bundle);
+    const recomputedOutputFingerprint = sha256(
+      canonicalJsonM03(withoutKeys(logicalProjection, ["outputFingerprint"])),
+    );
     if (
-      recomputeM03OutputFingerprint(bundle) !== bundle.outputFingerprint ||
+      recomputedOutputFingerprint !== bundle.outputFingerprint ||
       request.extractionId !== bundle.extractionId ||
       request.expectedM03OutputFingerprint !== bundle.outputFingerprint ||
       request.expectedResourceIdentityId !== bundle.m02.resourceIdentityId ||
@@ -497,10 +523,10 @@ export class EvidenceBindingServiceV1 {
       canonicalJsonM03(request.expectedPredecessorState) !==
         canonicalJsonM03(bundle.expectedPredecessorState)
     )
-      return mismatchResult(requestFingerprint, request, bundle);
+      return mismatchResult(requestFingerprint, request, bundle, recomputedOutputFingerprint);
     const semanticRequest = withoutKeys(request, ["idempotencyKey"]);
     const bundleCanonicalPayload = canonicalBytes(bundle);
-    const logicalPayload = canonicalBytes(m03LogicalProjection(bundle));
+    const logicalPayload = canonicalBytes(logicalProjection);
     let projection: ProjectedEvidenceBindingV1;
     try {
       projection = projectEvidenceBinding(bundle);

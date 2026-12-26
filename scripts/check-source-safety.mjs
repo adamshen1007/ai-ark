@@ -1,6 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const prohibited = [
   /node:child_process/,
@@ -19,6 +19,8 @@ export function inspectSourceSafetyText(source) {
   return prohibited.filter((pattern) => pattern.test(source)).map((pattern) => pattern.toString());
 }
 
+const ignoredDirectories = new Set(["dist", "node_modules", ".turbo"]);
+
 async function scan(path, failures) {
   let entries;
   try {
@@ -28,9 +30,11 @@ async function scan(path, failures) {
     throw error;
   }
   for (const entry of entries) {
-    const target = join(path, entry.name);
-    if (entry.isDirectory()) await scan(target, failures);
-    else if ([".ts", ".tsx", ".js", ".mjs"].includes(extname(entry.name))) {
+    if (entry.isDirectory()) {
+      if (ignoredDirectories.has(entry.name)) continue;
+      await scan(join(path, entry.name), failures);
+    } else if ([".ts", ".tsx", ".js", ".mjs"].includes(extname(entry.name))) {
+      const target = join(path, entry.name);
       const source = await readFile(target, "utf8");
       inspectSourceSafetyText(source).forEach((pattern) => failures.push(`${target}: ${pattern}`));
     }
@@ -39,7 +43,7 @@ async function scan(path, failures) {
 
 export async function inspectSourceSafetyRoots(scanRoots = roots) {
   const failures = [];
-  for (const root of scanRoots) await scan(root.pathname, failures);
+  for (const root of scanRoots) await scan(fileURLToPath(root), failures);
   return failures;
 }
 

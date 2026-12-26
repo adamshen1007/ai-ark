@@ -31,48 +31,52 @@ const migrationSql = readFile(
   return bytes.toString("utf8");
 });
 
-export async function expectedM02Functions(): Promise<ReadonlyMap<string, M02FunctionSpec>> {
-  const sql = await migrationSql;
-  const declarations = [...sql.matchAll(/^CREATE FUNCTION /gmu)];
-  const expressions = sql.matchAll(
-    /^CREATE FUNCTION ([a-z][a-z0-9_]*)\(([^)]*)\)\s+RETURNS\s+([a-z][a-z0-9_]*(?:\[\])?)([\s\S]*?)\bAS \$\$([\s\S]*?)\$\$;/gmu,
-  );
-  const functions = new Map<string, M02FunctionSpec>();
-  for (const expression of expressions) {
-    const [, name, rawArguments, returnType, attributes, source] = expression;
-    const language = attributes?.match(/\bLANGUAGE (sql|plpgsql)\b/u)?.[1];
-    if (
-      !name ||
-      rawArguments === undefined ||
-      !returnType ||
-      !attributes ||
-      source === undefined ||
-      (language !== "sql" && language !== "plpgsql") ||
-      functions.has(name) ||
-      /\bSECURITY DEFINER\b|\bSET [a-z_]+\b/u.test(attributes)
-    )
+const expectedM02FunctionsPromise = migrationSql.then(
+  (sql): ReadonlyMap<string, M02FunctionSpec> => {
+    const declarations = [...sql.matchAll(/^CREATE FUNCTION /gmu)];
+    const expressions = sql.matchAll(
+      /^CREATE FUNCTION ([a-z][a-z0-9_]*)\(([^)]*)\)\s+RETURNS\s+([a-z][a-z0-9_]*(?:\[\])?)([\s\S]*?)\bAS \$\$([\s\S]*?)\$\$;/gmu,
+    );
+    const functions = new Map<string, M02FunctionSpec>();
+    for (const expression of expressions) {
+      const [, name, rawArguments, returnType, attributes, source] = expression;
+      const language = attributes?.matchAll(/\bLANGUAGE (sql|plpgsql)\b/gu).next().value?.[1];
+      if (
+        !name ||
+        rawArguments === undefined ||
+        !returnType ||
+        !attributes ||
+        source === undefined ||
+        (language !== "sql" && language !== "plpgsql") ||
+        functions.has(name) ||
+        /\bSECURITY DEFINER\b|\bSET [a-z_]+\b/u.test(attributes)
+      )
+        throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+      functions.set(name, {
+        name,
+        arguments: rawArguments.replace(/\s+/gu, " ").replace(/,\s*/gu, ", ").trim(),
+        returnType,
+        language,
+        volatility: /\bIMMUTABLE\b/u.test(attributes)
+          ? "i"
+          : /\bSTABLE\b/u.test(attributes)
+            ? "s"
+            : "v",
+        strict: /\bSTRICT\b/u.test(attributes),
+        source,
+      });
+    }
+    if (declarations.length !== 66 || functions.size !== declarations.length)
       throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
-    functions.set(name, {
-      name,
-      arguments: rawArguments.replace(/\s+/gu, " ").replace(/,\s*/gu, ", ").trim(),
-      returnType,
-      language,
-      volatility: /\bIMMUTABLE\b/u.test(attributes)
-        ? "i"
-        : /\bSTABLE\b/u.test(attributes)
-          ? "s"
-          : "v",
-      strict: /\bSTRICT\b/u.test(attributes),
-      source,
-    });
-  }
-  if (declarations.length !== 66 || functions.size !== declarations.length)
-    throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
-  return functions;
+    return functions;
+  },
+);
+
+export async function expectedM02Functions(): Promise<ReadonlyMap<string, M02FunctionSpec>> {
+  return new Map(await expectedM02FunctionsPromise);
 }
 
-export async function expectedM02Triggers(): Promise<ReadonlyMap<string, M02TriggerSpec>> {
-  const sql = await migrationSql;
+const expectedM02TriggersPromise = migrationSql.then((sql): ReadonlyMap<string, M02TriggerSpec> => {
   const declarations = [...sql.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER /gmu)];
   const expressions = sql.matchAll(
     /^CREATE (CONSTRAINT )?TRIGGER ([a-z][a-z0-9_]*)\s+(BEFORE|AFTER) (INSERT|UPDATE|DELETE)(?: OR (INSERT|UPDATE|DELETE))?(?: OR (INSERT|UPDATE|DELETE))? ON ([a-z][a-z0-9_]*)\s+(DEFERRABLE INITIALLY DEFERRED\s+)?FOR EACH ROW(?: WHEN \(([^\n]*)\))? EXECUTE FUNCTION ([a-z][a-z0-9_]*)\(\);/gmu,
@@ -116,4 +120,8 @@ export async function expectedM02Triggers(): Promise<ReadonlyMap<string, M02Trig
   if (declarations.length !== 102 || triggers.size !== declarations.length)
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
   return triggers;
+});
+
+export async function expectedM02Triggers(): Promise<ReadonlyMap<string, M02TriggerSpec>> {
+  return new Map(await expectedM02TriggersPromise);
 }

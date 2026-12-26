@@ -694,7 +694,7 @@ class InMemoryManualResolutionStore {
       assertExactManualResolutionShape(command);
       if (command.command !== "REPLACE_M02_JOB")
         this.assertCommandAllowed(command.actorRole, command.command);
-      const reasonBytes = new TextEncoder().encode(command.reason).byteLength;
+      const reasonBytes = Buffer.byteLength(command.reason, "utf8");
       if (reasonBytes < 1 || reasonBytes > 2000)
         throw new ManualResolutionError("TRANSITION_PROHIBITED");
       const candidate = this.records.get(`candidate:${command.targetCandidateId}`)?.value;
@@ -1512,7 +1512,7 @@ export function manualResolutionPayloadKeys(
 }
 
 function assertExactManualResolutionShape(command: ManualResolutionEnvelope): void {
-  if (JSON.stringify(Object.keys(command).sort()) !== JSON.stringify([...envelopeKeys].sort()))
+  if (JSON.stringify(Object.keys(command).sort()) !== JSON.stringify(envelopeKeys))
     throw new ManualResolutionError("COMMAND_SCHEMA_INVALID");
   const allowedPayload = manualResolutionPayloadKeys(
     command.command,
@@ -1719,10 +1719,11 @@ function deriveCommandRequirements(
     keys.add(`group:${command.targetGroupId}`);
     keys.add(`job:${need("jobId")}`);
   };
-  const guard = (type: string, components: readonly GuardComponent[]): void => {
+  const guard = (type: string, components: readonly GuardComponent[]): string => {
     const derived = createGuardKey(type, components);
     keys.add(derived.key);
     guards.set(derived.key, derived.canonicalPayload);
+    return derived.key;
   };
   const addTopologyGuards = (): void => {
     const sourceSnapshotId = need("sourceSnapshotId");
@@ -1735,11 +1736,15 @@ function deriveCommandRequirements(
       { contentFingerprint?: string } | undefined;
     const roots =
       typeof payload.replacementRootsJson !== "string"
-        ? commaList(payload.replacementRootIds).map((id, index) => ({
-            id,
-            normalizedPath:
-              (JSON.parse(need("selectedRootPathsJson")) as readonly string[])[index] ?? ".",
-          }))
+        ? (() => {
+            const selectedRootPaths = JSON.parse(
+              need("selectedRootPathsJson"),
+            ) as readonly string[];
+            return commaList(payload.replacementRootIds).map((id, index) => ({
+              id,
+              normalizedPath: selectedRootPaths[index] ?? ".",
+            }));
+          })()
         : (JSON.parse(payload.replacementRootsJson) as readonly {
             id: string;
             normalizedPath: string;
@@ -1875,20 +1880,19 @@ function deriveCommandRequirements(
     case "MERGE_ROOTS": {
       keys.add(`group:${command.targetGroupId}`);
       keys.add(`job:${need("jobId")}`);
-      for (const id of list("originalCandidateIds")) keys.add(`candidate:${id}`);
+      const originalCandidateIds = list("originalCandidateIds");
+      const originalCandidateIdSet = new Set(originalCandidateIds);
+      for (const id of originalCandidateIds) keys.add(`candidate:${id}`);
       for (const id of list("originalRootIds")) keys.add(`root:${id}`);
       for (const [key, record] of records?.entries() ?? []) {
         const value = record.value as { candidateId?: string; status?: string; state?: string };
         if (
           key.startsWith("decision:") &&
           value.status === "ACTIVE" &&
-          list("originalCandidateIds").includes(value.candidateId ?? "")
+          originalCandidateIdSet.has(value.candidateId ?? "")
         )
           keys.add(key);
-        if (
-          key.startsWith("review:") &&
-          list("originalCandidateIds").includes(value.candidateId ?? "")
-        )
+        if (key.startsWith("review:") && originalCandidateIdSet.has(value.candidateId ?? ""))
           keys.add(key);
       }
       addTopologyGuards();
@@ -2014,22 +2018,16 @@ function deriveCommandRequirements(
   }
   const proposal = discoverActiveDuplicateProposal(command, records);
   if (isP1ProposalResolverForCurrentState(command, records)) {
-    guard("DUPLICATE_PROPOSAL_SET", [command.targetCandidateId]);
-    const setGuard = createGuardKey("DUPLICATE_PROPOSAL_SET", [command.targetCandidateId]);
-    if (proposal === undefined) readOnlyGuardKeys.add(setGuard.key);
+    const setGuardKey = guard("DUPLICATE_PROPOSAL_SET", [command.targetCandidateId]);
+    if (proposal === undefined) readOnlyGuardKeys.add(setGuardKey);
     else {
-      requiredExistingGuardKeys.add(setGuard.key);
+      requiredExistingGuardKeys.add(setGuardKey);
       keys.add(`duplicate:${proposal.id}`);
-      guard("DUPLICATE_PROPOSAL_PAIR", [
+      const pairGuardKey = guard("DUPLICATE_PROPOSAL_PAIR", [
         command.targetCandidateId,
         resourceVersionGuardRefV2(records, proposal.targetResourceVersionId),
       ]);
-      requiredExistingGuardKeys.add(
-        createGuardKey("DUPLICATE_PROPOSAL_PAIR", [
-          command.targetCandidateId,
-          resourceVersionGuardRefV2(records, proposal.targetResourceVersionId),
-        ]).key,
-      );
+      requiredExistingGuardKeys.add(pairGuardKey);
     }
   }
   const effective =

@@ -104,9 +104,9 @@ async function parseExpectedM04Functions(
   for (const name of M04_FUNCTION_NAMES) {
     const expression = new RegExp(
       `CREATE FUNCTION (?:<S>\\.)?${name}\\([^)]*\\) RETURNS ([a-z][a-z0-9_]*)\\s+([\\s\\S]*?)\\bAS \\$\\$([\\s\\S]*?)\\$\\$;`,
-      "u",
+      "gu",
     );
-    const matches = [...sql.matchAll(new RegExp(expression.source, "gu"))];
+    const matches = [...sql.matchAll(expression)];
     const match = matches[0];
     if (
       matches.length !== 1 ||

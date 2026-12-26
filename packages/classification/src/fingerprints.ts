@@ -1,6 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
-import type { EntryDisposition, RepositoryClassification } from "@ai-ark/contracts";
+import {
+  compareUnsignedUtf8,
+  containsOnlyUnicodeScalars,
+  type EntryDisposition,
+  type RepositoryClassification,
+} from "@ai-ark/contracts";
 
 export type CanonicalM02Value =
   | null
@@ -13,17 +18,8 @@ export type CanonicalM02Value =
 const encoder = new TextEncoder();
 
 function assertUnicodeScalarString(value: string): void {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        throw new TypeError("canonical strings must contain only Unicode scalar values");
-      }
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      throw new TypeError("canonical strings must contain only Unicode scalar values");
-    }
+  if (!containsOnlyUnicodeScalars(value)) {
+    throw new TypeError("canonical strings must contain only Unicode scalar values");
   }
 }
 
@@ -32,15 +28,17 @@ function normalizeCanonicalString(value: string): string {
   return value.normalize("NFC");
 }
 
-function compareCodePoints(left: string, right: string): number {
-  const leftPoints = Array.from(left, (value) => value.codePointAt(0) ?? 0);
-  const rightPoints = Array.from(right, (value) => value.codePointAt(0) ?? 0);
-  const length = Math.min(leftPoints.length, rightPoints.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = (leftPoints[index] ?? 0) - (rightPoints[index] ?? 0);
-    if (difference !== 0) return difference;
+function codePointCount(value: string): number {
+  let count = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1;
+    }
+    count += 1;
   }
-  return leftPoints.length - rightPoints.length;
+  return count;
 }
 
 function serialize(value: CanonicalM02Value): string {
@@ -69,7 +67,7 @@ function serialize(value: CanonicalM02Value): string {
     normalized.set(normalizedKey, entry);
   }
   const entries = [...normalized.entries()].sort(([left], [right]) =>
-    compareCodePoints(left, right),
+    compareUnsignedUtf8(left, right),
   );
   return `{${entries
     .map(([key, entry]) => `${JSON.stringify(key)}:${serialize(entry)}`)
@@ -96,7 +94,7 @@ export function hasMatchingCanonicalPayload(stored: Uint8Array, attempted: Uint8
   return stored.byteLength === attempted.byteLength && timingSafeEqual(stored, attempted);
 }
 
-const byteCompare = (left: string, right: string) => Buffer.from(left).compare(Buffer.from(right));
+const byteCompare = compareUnsignedUtf8;
 const orderedStrings = (values: readonly string[], field = "ordered string") => {
   const normalized = values.map(normalizeCanonicalString);
   if (new Set(normalized).size !== normalized.length)
@@ -180,13 +178,19 @@ export function buildCandidateFingerprints(input: {
     ownedRepositoryPaths: orderedStrings(ownedRepositoryPaths, "owned repository path"),
     sharedRepositoryPaths: orderedStrings(sharedRepositoryPaths, "shared repository path"),
   } as const;
+  const candidateContentCanonicalBytes = canonicalM02JsonBytes(candidateContentPayload);
+  const candidateRootCanonicalBytes = canonicalM02JsonBytes(candidateRootPayload);
   return {
     candidateContentPayload,
-    candidateContentCanonicalBytes: canonicalM02JsonBytes(candidateContentPayload),
-    candidateContentFingerprint: fingerprintM02Payload(candidateContentPayload),
+    candidateContentCanonicalBytes,
+    candidateContentFingerprint: createHash("sha256")
+      .update(candidateContentCanonicalBytes)
+      .digest("hex"),
     candidateRootPayload,
-    candidateRootCanonicalBytes: canonicalM02JsonBytes(candidateRootPayload),
-    candidateRootFingerprint: fingerprintM02Payload(candidateRootPayload),
+    candidateRootCanonicalBytes,
+    candidateRootFingerprint: createHash("sha256")
+      .update(candidateRootCanonicalBytes)
+      .digest("hex"),
   };
 }
 
@@ -575,13 +579,14 @@ export function buildBoundedInputFingerprint(input: BoundedClassificationInputV1
     assertSafePath(excerpt.normalizedPath, "excerpt path");
     assertNonEmpty(excerpt.evidenceReferenceId, "evidence reference");
     assertNonEmpty(excerpt.locator, "excerpt locator");
-    const expectedHash = createHash("sha256").update(excerpt.excerptUtf8, "utf8").digest("hex");
+    const excerptBytes = encoder.encode(excerpt.excerptUtf8);
+    const expectedHash = createHash("sha256").update(excerptBytes).digest("hex");
     const evidence = evidenceById.get(excerpt.evidenceReferenceId);
     if (
       evidence?.normalizedPath !== excerpt.normalizedPath ||
       excerpt.excerptSha256 !== expectedHash ||
-      excerpt.utf8ByteLength !== encoder.encode(excerpt.excerptUtf8).byteLength ||
-      excerpt.unicodeScalarLength !== Array.from(excerpt.excerptUtf8).length
+      excerpt.utf8ByteLength !== excerptBytes.byteLength ||
+      excerpt.unicodeScalarLength !== codePointCount(excerpt.excerptUtf8)
     ) {
       throw new TypeError("bounded excerpt hash or length mismatch");
     }
@@ -659,11 +664,11 @@ export function buildBoundedInputFingerprint(input: BoundedClassificationInputV1
       immutableRevision: input.snapshot.immutableRevision,
       acquisitionPolicyVersion: normalizeCanonicalString(input.snapshot.acquisitionPolicyVersion),
     },
-    files: files.map((file) => ({ ...file })),
-    exclusions: exclusions.map((exclusion) => ({ ...exclusion })),
-    evidenceReferences: evidenceReferences.map((evidence) => ({ ...evidence })),
-    excerpts: excerpts.map((excerpt) => ({ ...excerpt })),
-    truncation: truncation.map((record) => ({ ...record })),
+    files,
+    exclusions,
+    evidenceReferences,
+    excerpts,
+    truncation,
     limits: { ...input.limits },
     policy: {
       classificationPolicyVersion: normalizeCanonicalString(
@@ -717,10 +722,11 @@ export function buildCandidateAnalysisFingerprint(input: {
     promptBundleVersion: normalizeCanonicalString(input.promptBundleVersion),
     boundedInputFingerprint: input.boundedInputFingerprint,
   } as const;
+  const canonicalBytes = canonicalM02JsonBytes(payload);
   return {
     payload,
-    canonicalBytes: canonicalM02JsonBytes(payload),
-    fingerprint: fingerprintM02Payload(payload),
+    canonicalBytes,
+    fingerprint: createHash("sha256").update(canonicalBytes).digest("hex"),
   };
 }
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
-import { canonicalJsonM03, containsOnlyUnicodeScalarStrings } from "./m03-normalization.js";
+import { canonicalJsonM03, countUnicodeScalars } from "./m03-normalization.js";
 import { StructuredExtractionBundleV2Schema } from "./m03-bundle.js";
 import { M03_FIELD_KEYS, M03FieldKeySchema, M03WarningCodeSchema } from "./m03.js";
 import {
@@ -17,13 +17,23 @@ import {
 const strictObject = z.strictObject;
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
 const contentId = (prefix: string) => z.string().regex(new RegExp(`^${prefix}[a-f0-9]{64}$`, "u"));
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+
+function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 const scalar = (minimum: number, maximum: number) =>
   z.string().superRefine((value, context) => {
-    if (!containsOnlyUnicodeScalarStrings(value)) {
+    const count = countUnicodeScalars(value);
+    if (count === null) {
       context.addIssue({ code: "custom", message: "invalid Unicode scalar string" });
       return;
     }
-    const count = Array.from(value).length;
     if (count < minimum || count > maximum)
       context.addIssue({ code: "custom", message: "Unicode scalar bound exceeded" });
   });
@@ -223,13 +233,12 @@ export const M05PolicyArtifactsV1Schema = strictObject({
   atomTemplateUtf8Hex: z.string().regex(/^(?:[0-9a-f]{2}){1,65536}$/u),
   providerConfigOrNull: M05ProviderConfigV1Schema.nullable(),
 }).superRefine((value, context) => {
-  const fatal = new TextDecoder("utf-8", { fatal: true });
   for (const [key, hex] of [
     ["promptUtf8Hex", value.promptUtf8Hex],
     ["atomTemplateUtf8Hex", value.atomTemplateUtf8Hex],
   ] as const) {
     try {
-      fatal.decode(Buffer.from(hex, "hex"));
+      utf8FatalDecoder.decode(Buffer.from(hex, "hex"));
     } catch {
       context.addIssue({ code: "custom", path: [key], message: "artifact is not valid UTF-8" });
     }
@@ -401,20 +410,20 @@ export const DraftRevisionV1Schema = strictObject({
   if ((capabilities?.items.length ?? 0) > 6)
     context.addIssue({ code: "custom", message: "capability limit exceeded" });
   const outcome = value.sections.find(({ key }) => key === "OUTCOME_STATEMENT");
-  if ((outcome?.items ?? []).some(({ text }) => Array.from(text).length > 240))
+  if ((outcome?.items ?? []).some(({ text }) => (countUnicodeScalars(text) ?? 0) > 240))
     context.addIssue({ code: "custom", message: "outcome limit exceeded" });
   const totalScalars =
-    Array.from(value.label).length +
+    (countUnicodeScalars(value.label) ?? 0) +
     value.sections.reduce(
       (total, section) =>
         total +
-        Array.from(section.key).length +
+        (countUnicodeScalars(section.key) ?? 0) +
         section.items.reduce(
           (itemTotal, item) =>
             itemTotal +
-            Array.from(item.text).length +
+            (countUnicodeScalars(item.text) ?? 0) +
             item.qualifierCodes.reduce(
-              (qualifierTotal, qualifier) => qualifierTotal + Array.from(qualifier).length,
+              (qualifierTotal, qualifier) => qualifierTotal + (countUnicodeScalars(qualifier) ?? 0),
               0,
             ),
           0,
@@ -441,8 +450,8 @@ export const DraftRevisionV1Schema = strictObject({
     const binding = bindings.get(item.claimIds[0] ?? "");
     if (
       binding === undefined ||
-      canonicalJsonM03(binding.evidenceLinkIds) !== canonicalJsonM03(item.evidenceLinkIds) ||
-      canonicalJsonM03(binding.evidenceItemIds) !== canonicalJsonM03(item.evidenceItemIds)
+      !stringArraysEqual(binding.evidenceLinkIds, item.evidenceLinkIds) ||
+      !stringArraysEqual(binding.evidenceItemIds, item.evidenceItemIds)
     )
       context.addIssue({ code: "custom", message: "draft item provenance closure mismatch" });
   }

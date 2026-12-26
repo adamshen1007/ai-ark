@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+
 import {
   assertM04IdempotencyCollation,
   classifyCatalog,
@@ -50,6 +52,7 @@ export async function migrate(env = process.env, testFault = {}) {
       const migration = migrations[index];
       if (!migration) throw new Error("M04_MIGRATION_SEQUENCE_INVALID");
       await client.query("BEGIN");
+      let committed = false;
       try {
         await client.query(
           renderMigrationSql(migration.sql, schema, migration.manifest, m05LoginRole),
@@ -72,10 +75,11 @@ export async function migrate(env = process.env, testFault = {}) {
         if (testFault.failBeforeLedgerCommitVersion === migration.version)
           throw new Error("M04_TEST_MIGRATION_INTERRUPTED_BEFORE_LEDGER_COMMIT");
         await client.query("COMMIT");
+        committed = true;
         if (testFault.failAfterVersion === migration.version)
           throw new Error("M04_TEST_MIGRATION_INTERRUPTED_AFTER_COMMIT");
       } catch (error) {
-        await client.query("ROLLBACK");
+        if (!committed) await client.query("ROLLBACK").catch(() => undefined);
         throw error;
       }
     }
@@ -89,7 +93,7 @@ export async function migrate(env = process.env, testFault = {}) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const result = await migrate();
     console.log(

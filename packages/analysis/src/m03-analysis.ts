@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   canonicalJsonM03 as canonicalJsonContract,
   compareUnsignedUtf8,
+  LimitationProposalValueV1Schema,
   M03_ANALYSIS_SUB_OPERATIONS,
   M03_FIELD_KEYS,
   M03_WARNING_CODES,
@@ -13,6 +14,23 @@ import {
   type M03FieldKey,
   type M03WarningCode,
 } from "@ai-ark/contracts";
+
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+
+function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function sortByCanonicalJson<T>(items: readonly T[]): T[] {
+  return items
+    .map((item) => ({ item, canonical: canonicalJson(item) }))
+    .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))
+    .map(({ item }) => item);
+}
 
 const fieldsByOperation: Readonly<Record<M03AnalysisSubOperation, readonly M03FieldKey[]>> = {
   NORMALIZE_CAPABILITIES: ["capabilities"],
@@ -111,38 +129,38 @@ export function buildM03OperationInputs(input: {
   const referenceById = new Map(
     input.sourceReferences.map((reference) => [reference.id, reference]),
   );
-  const canonicalCompare = (left: unknown, right: unknown) =>
-    compareUnsignedUtf8(canonicalJson(left), canonicalJson(right));
   const partitions = input.subOperationPlan.map((subOperation) => {
     const fields = new Set(fieldsByOperation[subOperation]);
-    const deterministicCandidates = input.deterministicCandidates
-      .filter((candidate) => fields.has(candidate.fieldKey))
-      .map((candidate) => ({
-        fieldKey: candidate.fieldKey,
-        value: candidate.value,
-        normalizedKey: candidate.normalizedKey,
-        extractorRefId: candidate.extractorRefId,
-        supportNature: candidate.supportNature,
-        claimClass: candidate.claimClass,
-        sourceType: candidate.sourceType,
-        sourceReferenceIds: candidate.sourceReferenceIds,
-        confidence: candidate.confidence,
-        warningCodes: candidate.warningCodes,
-        candidateFingerprint: candidate.candidateFingerprint,
-      }))
-      .sort(canonicalCompare);
-    const deterministicConflicts = input.deterministicConflicts
-      .filter((conflict) => fields.has(conflict.fieldKey))
-      .map((conflict) => ({
-        fieldKey: conflict.fieldKey,
-        reasonCode: conflict.reasonCode,
-        candidateIds: conflict.candidateIds,
-        aiProposalIds: conflict.aiProposalIds,
-        preferredCandidateIdOrNull: conflict.preferredCandidateIdOrNull,
-        preferenceIsNonCanonicalGuidance: conflict.preferenceIsNonCanonicalGuidance,
-        sourceReferenceIds: conflict.sourceReferenceIds,
-      }))
-      .sort(canonicalCompare);
+    const deterministicCandidates = sortByCanonicalJson(
+      input.deterministicCandidates
+        .filter((candidate) => fields.has(candidate.fieldKey))
+        .map((candidate) => ({
+          fieldKey: candidate.fieldKey,
+          value: candidate.value,
+          normalizedKey: candidate.normalizedKey,
+          extractorRefId: candidate.extractorRefId,
+          supportNature: candidate.supportNature,
+          claimClass: candidate.claimClass,
+          sourceType: candidate.sourceType,
+          sourceReferenceIds: candidate.sourceReferenceIds,
+          confidence: candidate.confidence,
+          warningCodes: candidate.warningCodes,
+          candidateFingerprint: candidate.candidateFingerprint,
+        })),
+    );
+    const deterministicConflicts = sortByCanonicalJson(
+      input.deterministicConflicts
+        .filter((conflict) => fields.has(conflict.fieldKey))
+        .map((conflict) => ({
+          fieldKey: conflict.fieldKey,
+          reasonCode: conflict.reasonCode,
+          candidateIds: conflict.candidateIds,
+          aiProposalIds: conflict.aiProposalIds,
+          preferredCandidateIdOrNull: conflict.preferredCandidateIdOrNull,
+          preferenceIsNonCanonicalGuidance: conflict.preferenceIsNonCanonicalGuidance,
+          sourceReferenceIds: conflict.sourceReferenceIds,
+        })),
+    );
     const candidateBackedIds = new Set([
       ...deterministicCandidates.flatMap((candidate) => candidate.sourceReferenceIds),
       ...deterministicConflicts.flatMap((conflict) => conflict.sourceReferenceIds),
@@ -498,7 +516,7 @@ export function validateM03RawAnalysisResponse(input: ValidationInput):
     input.fingerprintRawOutput?.(input.rawResponseBytes) ?? sha256(input.rawResponseBytes);
   let decoded: unknown;
   try {
-    decoded = JSON.parse(Buffer.from(input.rawResponseBytes).toString("utf8"));
+    decoded = JSON.parse(utf8FatalDecoder.decode(input.rawResponseBytes));
   } catch {
     return invalidAttempt(input, outputFingerprint, "SYNTACTIC_OR_SCHEMA_SHAPE");
   }
@@ -609,15 +627,18 @@ export function validateM03RawAnalysisResponse(input: ValidationInput):
     let requiresTaxonomyCandidate = false;
     if (subOperation === "INFER_PERMISSIONS_FROM_STATIC_EVIDENCE") {
       const parsed = PermissionValueV1Schema.safeParse(proposal.value);
-      if (!parsed.success || parsed.data.evidenceLevel !== "INFERRED")
+      if (
+        !parsed.success ||
+        parsed.data.evidenceLevel !== "INFERRED" ||
+        !stringArraysEqual(parsed.data.sourceReferenceIds, proposal.sourceReferenceIds as string[])
+      )
         return invalidAttempt(input, outputFingerprint, "SEMANTIC_OR_POLICY");
     } else if (subOperation === "SYNTHESIZE_LIMITATIONS") {
-      const value = proposal.value as Record<string, unknown> | null;
+      const parsed = LimitationProposalValueV1Schema.safeParse(proposal.value);
       if (
-        value === null ||
-        typeof value !== "object" ||
-        value.kind !== "SYNTHESIZED_LIMITATION" ||
-        value.sourceAIProposalIdOrNull !== undefined
+        !parsed.success ||
+        parsed.data.kind !== "SYNTHESIZED_LIMITATION" ||
+        !stringArraysEqual(parsed.data.sourceReferenceIds, proposal.sourceReferenceIds as string[])
       )
         return invalidAttempt(input, outputFingerprint, "SEMANTIC_OR_POLICY");
     } else {
@@ -626,8 +647,7 @@ export function validateM03RawAnalysisResponse(input: ValidationInput):
         !parsed.success ||
         !mapping.proposalKinds.includes(parsed.data.proposalKind as never) ||
         parsed.data.targetFieldKey !== mapping.targetFieldKey ||
-        JSON.stringify(parsed.data.sourceReferenceIds) !==
-          JSON.stringify(proposal.sourceReferenceIds)
+        !stringArraysEqual(parsed.data.sourceReferenceIds, proposal.sourceReferenceIds as string[])
       ) {
         return invalidAttempt(input, outputFingerprint, "SEMANTIC_OR_POLICY");
       }
@@ -794,25 +814,24 @@ export function validateM03RawAnalysisResponse(input: ValidationInput):
   const uniqueFinalAmbiguities = [
     ...new Map(finalAmbiguities.map((ambiguity) => [String(ambiguity.id), ambiguity])).values(),
   ];
-  const finalProposals = [...finalFields, ...uniqueFinalAmbiguities].sort((left, right) => {
-    const leftField = M03_FIELD_KEYS.indexOf(left.targetFieldKey as M03FieldKey);
-    const rightField = M03_FIELD_KEYS.indexOf(right.targetFieldKey as M03FieldKey);
-    const leftOperation = M03_ANALYSIS_SUB_OPERATIONS.indexOf(
-      left.subOperation as M03AnalysisSubOperation,
-    );
-    const rightOperation = M03_ANALYSIS_SUB_OPERATIONS.indexOf(
-      right.subOperation as M03AnalysisSubOperation,
-    );
-    const leftKind = left.kind === "FIELD_PROPOSAL" ? 0 : 1;
-    const rightKind = right.kind === "FIELD_PROPOSAL" ? 0 : 1;
-    return (
-      leftField - rightField ||
-      leftOperation - rightOperation ||
-      leftKind - rightKind ||
-      Buffer.from(canonicalJson(left)).compare(Buffer.from(canonicalJson(right))) ||
-      compareUnsignedUtf8(String(left.id), String(right.id))
-    );
-  });
+  const finalProposals = [...finalFields, ...uniqueFinalAmbiguities]
+    .map((entry) => ({
+      entry,
+      field: M03_FIELD_KEYS.indexOf(entry.targetFieldKey as M03FieldKey),
+      operation: M03_ANALYSIS_SUB_OPERATIONS.indexOf(entry.subOperation as M03AnalysisSubOperation),
+      kind: entry.kind === "FIELD_PROPOSAL" ? 0 : 1,
+      canonical: canonicalJson(entry),
+      id: String(entry.id),
+    }))
+    .sort(
+      (left, right) =>
+        left.field - right.field ||
+        left.operation - right.operation ||
+        left.kind - right.kind ||
+        compareUnsignedUtf8(left.canonical, right.canonical) ||
+        compareUnsignedUtf8(left.id, right.id),
+    )
+    .map(({ entry }) => entry);
   return {
     status: "SUCCEEDED",
     repairable: false,

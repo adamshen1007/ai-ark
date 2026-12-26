@@ -459,6 +459,10 @@ function base64Bytes(value: string) {
   return { byteLength: bytes.byteLength, base64: bytes.toString("base64") };
 }
 
+const M03_FIELD_KEY_INDEX = new Map<M03FieldKey, number>(
+  M03_FIELD_KEYS.map((fieldKey, index) => [fieldKey, index]),
+);
+
 const materialFields = new Set([
   "canonical_skill_name",
   "version",
@@ -860,14 +864,18 @@ export class InMemoryM03Orchestrator {
       }
       const providerMetadataCanonicalBytes = canonicalJson(loaded.source.providerMetadata);
       const sourceInventoryDocuments = loaded.source.documents
-        .map((document) => ({
-          sourceEntryId: document.sourceEntryId,
-          sourceDocumentId: document.sourceDocumentId,
-          ownership: document.ownership,
-          normalizedPath: document.normalizedPath,
-          exactContent: base64Bytes(document.content),
-        }))
-        .sort((left, right) => compareUnsignedUtf8(canonicalJson(left), canonicalJson(right)));
+        .map((document) => {
+          const item = {
+            sourceEntryId: document.sourceEntryId,
+            sourceDocumentId: document.sourceDocumentId,
+            ownership: document.ownership,
+            normalizedPath: document.normalizedPath,
+            exactContent: base64Bytes(document.content),
+          };
+          return { item, canonical: canonicalJson(item) };
+        })
+        .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))
+        .map(({ item }) => item);
       const sourceInventoryPreimage = {
         sourceSnapshotId: request.sourceSnapshotId,
         resourceVersionObservationId: request.resourceVersionObservationId,
@@ -885,12 +893,16 @@ export class InMemoryM03Orchestrator {
       });
       const candidateContentExactOwnedBytes = loaded.source.documents
         .filter((document) => document.ownership === "CANDIDATE_OWNED")
-        .map((document) => ({
-          normalizedPath: document.normalizedPath,
-          ownership: document.ownership,
-          content: base64Bytes(document.content),
-        }))
-        .sort((left, right) => compareUnsignedUtf8(canonicalJson(left), canonicalJson(right)));
+        .map((document) => {
+          const item = {
+            normalizedPath: document.normalizedPath,
+            ownership: document.ownership,
+            content: base64Bytes(document.content),
+          };
+          return { item, canonical: canonicalJson(item) };
+        })
+        .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))
+        .map(({ item }) => item);
       const policyArtifactsCanonicalPayloads = [
         {
           artifactName: "M03_POLICY_LITERAL",
@@ -1142,6 +1154,13 @@ export class InMemoryM03Orchestrator {
         let analysis: M03AnalysisExecutionResultV1;
         let nextAuthorizedAnalysisOrdinal = 0;
         let requestedAnalysisCallCount = 0;
+        const operationRefSets = Object.entries(deterministic.operationSourceReferenceIds).map(
+          ([operation, ids]) =>
+            [
+              operation as keyof typeof deterministic.operationSourceReferenceIds,
+              new Set(ids),
+            ] as const,
+        );
         try {
           analysis = await this.#analysisPort.analyze({
             extractionInputFingerprint: inputFingerprint,
@@ -1177,12 +1196,9 @@ export class InMemoryM03Orchestrator {
                     }
                   : reference.locator,
               ),
-              candidateIndependentFor: Object.entries(deterministic.operationSourceReferenceIds)
-                .filter(([, ids]) => ids.includes(reference.id))
-                .map(
-                  ([operation]) =>
-                    operation as keyof typeof deterministic.operationSourceReferenceIds,
-                ),
+              candidateIndependentFor: operationRefSets
+                .filter(([, ids]) => ids.has(reference.id))
+                .map(([operation]) => operation),
             })),
             authorizeInvocation: async (ordinal, purpose) => {
               requestedAnalysisCallCount = Math.max(requestedAnalysisCallCount, ordinal + 1);
@@ -1372,12 +1388,17 @@ export class InMemoryM03Orchestrator {
       try {
         analysisResultFingerprint = this.#derivedHash("ANALYSIS_RESULT", {
           analysisConfigurationFingerprint: request.analysisConfigurationFingerprint,
-          validatedProposalPayloads: [...aiProposals].sort((left, right) =>
-            compareUnsignedUtf8(canonicalJson(left), canonicalJson(right)),
-          ),
+          validatedProposalPayloads: aiProposals
+            .map((proposal) => ({ proposal, canonical: canonicalJson(proposal) }))
+            .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))
+            .map(({ proposal }) => proposal),
           logicalAttemptPayloads: analysisAttempts
-            .map((attempt) => logicalAnalysisAttempt(attempt))
-            .sort((left, right) => compareUnsignedUtf8(canonicalJson(left), canonicalJson(right))),
+            .map((attempt) => {
+              const logical = logicalAnalysisAttempt(attempt);
+              return { logical, canonical: canonicalJson(logical) };
+            })
+            .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))
+            .map(({ logical }) => logical),
         });
         extractionId = `ext_${this.#derivedHash("EXTRACTION_ID", {
           schemaVersion: version === "V1" ? "M03_EXTRACTION_V1" : "M03_EXTRACTION_V2",
@@ -1844,8 +1865,9 @@ function findDeterministicLimit(deterministic: DeterministicResult): {
   ): { readonly limit: number; readonly observed: number } | null => {
     if (typeof value === "string") {
       const limit = memberName === "prerequisites" ? 1000 : scalarBounds[memberName ?? ""];
+      if (limit === undefined || value.length <= limit) return null;
       const observed = Array.from(value).length;
-      return limit !== undefined && observed > limit ? { limit, observed } : null;
+      return observed > limit ? { limit, observed } : null;
     }
     if (Array.isArray(value)) {
       for (const member of value) {
@@ -1861,9 +1883,14 @@ function findDeterministicLimit(deterministic: DeterministicResult): {
       }
     return null;
   };
-  const valueViolation = deterministic.deterministicCandidates
-    .map(({ value }) => scalarViolation(value))
-    .find((violation) => violation !== null);
+  let valueViolation: { readonly limit: number; readonly observed: number } | undefined;
+  for (const candidate of deterministic.deterministicCandidates) {
+    const violation = scalarViolation(candidate.value);
+    if (violation !== null) {
+      valueViolation = violation;
+      break;
+    }
+  }
   const checks: readonly {
     readonly name: DeterministicLimitName;
     readonly limit: number;
@@ -2002,7 +2029,7 @@ function logicalAnalysisAttempt(attempt: M03AnalysisAttemptV1): Readonly<Record<
   );
 }
 
-function mergeAnalysisFields(
+export function mergeAnalysisFields(
   deterministicFields: readonly ExtractionFieldResultV1[],
   deterministicConflicts: readonly ExtractionConflictV1[],
   proposals: readonly Readonly<Record<string, unknown>>[],
@@ -2165,16 +2192,29 @@ function mergeAnalysisFields(
     conflicts.push(conflict);
     const prior = fieldByKey.get(fieldKey);
     if (prior === undefined) continue;
+    const priorConflicting = prior.status === "CONFLICTING";
+    const mergedCandidateIds = priorConflicting
+      ? [...new Set([...prior.deterministicCandidateIds, ...candidateIds])].sort()
+      : candidateIds;
+    const mergedAiProposalIds = priorConflicting
+      ? [...new Set([...prior.aiProposalIds, ...aiProposalIds])].sort()
+      : aiProposalIds;
+    const mergedEvidenceIds = priorConflicting
+      ? [...new Set([...prior.evidenceIds, ...sourceReferenceIds])].sort()
+      : sourceReferenceIds;
+    const mergedConflictIds = priorConflicting
+      ? [...new Set([...prior.conflictIds, conflict.id])].sort()
+      : [conflict.id];
     const result: ExtractionFieldResultV1 = {
       ...prior,
       value: conflictValue(fieldKey),
       status: "CONFLICTING",
-      claimClass: candidateIds.length > 0 ? "MIXED_SUPPORT" : "AI_INFERENCE",
+      claimClass: mergedCandidateIds.length > 0 ? "MIXED_SUPPORT" : "AI_INFERENCE",
       confidence: null,
-      deterministicCandidateIds: candidateIds,
-      aiProposalIds,
-      evidenceIds: sourceReferenceIds,
-      conflictIds: [conflict.id],
+      deterministicCandidateIds: mergedCandidateIds,
+      aiProposalIds: mergedAiProposalIds,
+      evidenceIds: mergedEvidenceIds,
+      conflictIds: mergedConflictIds,
       extractorRefs: [...new Set([...prior.extractorRefs, aiExtractorRefId])].sort(),
     };
     fieldByKey.set(fieldKey, result);
@@ -2196,15 +2236,20 @@ function mergeAnalysisFields(
   });
   return {
     fields,
-    conflicts: conflicts.sort(
-      (left, right) =>
-        M03_FIELD_KEYS.indexOf(left.fieldKey) - M03_FIELD_KEYS.indexOf(right.fieldKey) ||
-        Buffer.from(left.reasonCode).compare(Buffer.from(right.reasonCode)) ||
-        Buffer.from(canonicalJson(left.candidateIds)).compare(
-          Buffer.from(canonicalJson(right.candidateIds)),
-        ) ||
-        compareUnsignedUtf8(left.id, right.id),
-    ),
+    conflicts: conflicts
+      .map((conflict) => ({
+        conflict,
+        fieldIndex: M03_FIELD_KEY_INDEX.get(conflict.fieldKey) ?? -1,
+        candidateIdsCanonical: canonicalJson(conflict.candidateIds),
+      }))
+      .sort(
+        (left, right) =>
+          left.fieldIndex - right.fieldIndex ||
+          compareUnsignedUtf8(left.conflict.reasonCode, right.conflict.reasonCode) ||
+          compareUnsignedUtf8(left.candidateIdsCanonical, right.candidateIdsCanonical) ||
+          compareUnsignedUtf8(left.conflict.id, right.conflict.id),
+      )
+      .map(({ conflict }) => conflict),
   };
 }
 
@@ -2241,9 +2286,10 @@ function reconcileAnalysisValues(fieldKey: M03FieldKey, values: readonly unknown
   }
   return [...groups.values()]
     .map((group) => {
-      const first = [...group].sort((left, right) =>
-        compareUnsignedUtf8(canonicalJson(left), canonicalJson(right)),
-      )[0] as Readonly<Record<string, unknown>>;
+      const first = group
+        .map((value) => ({ value, canonical: canonicalJson(value) }))
+        .sort((left, right) => compareUnsignedUtf8(left.canonical, right.canonical))[0]
+        ?.value as Readonly<Record<string, unknown>>;
       const sourceReferenceIds = [
         ...new Set(
           group.flatMap((value) =>
@@ -2253,14 +2299,11 @@ function reconcileAnalysisValues(fieldKey: M03FieldKey, values: readonly unknown
           ),
         ),
       ].sort(compareUnsignedUtf8);
-      return { ...first, sourceReferenceIds };
+      const merged = { ...first, sourceReferenceIds };
+      return { merged, sortKey: analysisValueSortKey(fieldKey, merged) };
     })
-    .sort((left, right) =>
-      compareUnsignedUtf8(
-        analysisValueSortKey(fieldKey, left),
-        analysisValueSortKey(fieldKey, right),
-      ),
-    );
+    .sort((left, right) => compareUnsignedUtf8(left.sortKey, right.sortKey))
+    .map(({ merged }) => merged);
 }
 
 function conflictValue(fieldKey: M03FieldKey): unknown {

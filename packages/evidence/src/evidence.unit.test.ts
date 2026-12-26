@@ -1,7 +1,11 @@
-import type { StructuredExtractionBundleV1 } from "@ai-ark/contracts";
+import type { EvidenceBindingRequestV1, StructuredExtractionBundleV1 } from "@ai-ark/contracts";
 import { describe, expect, it } from "vitest";
 
-import { EvidenceBindingServiceV1, projectEvidenceBinding } from "./index.js";
+import {
+  EvidenceBindingServiceV1,
+  findEvidenceLineageMismatch,
+  projectEvidenceBinding,
+} from "./index.js";
 
 const sha = "a".repeat(64);
 const extractionId = `ext_${sha}` as const;
@@ -224,5 +228,32 @@ describe("M04 evidence projection", () => {
       visibility: "INTERNAL_EVIDENCE",
       displayAuthorization: "NOT_GRANTED",
     });
+  });
+
+  it("reports expectedM03OutputFingerprint mismatch when bundle.outputFingerprint is tampered", () => {
+    const request = JSON.parse(
+      new TextDecoder().decode(requestBytes()),
+    ) as EvidenceBindingRequestV1;
+    const tamperedFingerprint = "f".repeat(64);
+    const mismatch = findEvidenceLineageMismatch(
+      request,
+      {
+        extractionId: request.extractionId,
+        outputFingerprint: tamperedFingerprint,
+        m02: {
+          resourceIdentityId: request.expectedResourceIdentityId,
+          resourceVersionIdentityId: request.expectedResourceVersionIdentityId,
+          sourceSnapshotId: request.expectedSourceSnapshotId,
+          sourceRevision: request.expectedSourceRevision,
+        },
+        expectedPredecessorState: request.expectedPredecessorState,
+      },
+      request.expectedM03OutputFingerprint,
+    );
+    expect(mismatch).toEqual([
+      "expectedM03OutputFingerprint",
+      request.expectedM03OutputFingerprint,
+      tamperedFingerprint,
+    ]);
   });
 });

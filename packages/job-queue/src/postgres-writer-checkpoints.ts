@@ -23,10 +23,17 @@ export function guardedWriterClient(
             : typeof first === "object" && first !== null && "text" in first
               ? String(first.text)
               : "";
-        const verb = sql.trimStart().split(/\s+/u, 1)[0]?.toUpperCase();
+        const trimmed = sql.trimStart();
+        const verb = trimmed
+          .matchAll(/^([A-Za-z]+)/gu)
+          .next()
+          .value?.[1]?.toUpperCase();
         const begin = verb === "BEGIN";
-        const finish = verb === "COMMIT" || verb === "ROLLBACK";
-        const needsCheck = inTransaction && verb !== "ROLLBACK";
+        const rollbackToSavepoint =
+          verb === "ROLLBACK" && /^ROLLBACK\s+(?:WORK\s+|TRANSACTION\s+)?TO\b/iu.test(trimmed);
+        const fullRollback = verb === "ROLLBACK" && !rollbackToSavepoint;
+        const finish = verb === "COMMIT" || fullRollback;
+        const needsCheck = inTransaction && !fullRollback;
         if (needsCheck) await checkpoint();
         const query = Reflect.get(target, "query") as (...queryArgs: unknown[]) => Promise<unknown>;
         const result: unknown = await Reflect.apply(query, target, args);

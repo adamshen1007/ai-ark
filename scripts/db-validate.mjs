@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+
 import pg from "pg";
 
 import {
@@ -616,13 +618,13 @@ export async function validate(env = process.env) {
          SELECT oid FROM pg_roles WHERE rolname=$1
          UNION SELECT m.member FROM pg_auth_members m JOIN inheritors prior ON prior.oid=m.roleid
           WHERE m.inherit_option OR m.set_option
-       ) SELECT rolname FROM inheritors JOIN pg_roles USING(oid) ORDER BY rolname`,
+       ) SELECT rolname FROM inheritors JOIN pg_roles USING(oid) ORDER BY rolname COLLATE "C"`,
       [GROUP_M05],
     );
-    if (
-      m05InboundClosure.rows.map(({ rolname }) => rolname).join(",") !==
-      [GROUP_M05, configuration.m05LoginRole].sort().join(",")
-    )
+    const expectedM05RoleList = [GROUP_M05, configuration.m05LoginRole]
+      .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+      .join(",");
+    if (m05InboundClosure.rows.map(({ rolname }) => rolname).join(",") !== expectedM05RoleList)
       throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
     const m05OutboundClosure = await client.query(
       `WITH RECURSIVE reachable(oid) AS (
@@ -630,13 +632,12 @@ export async function validate(env = process.env) {
          UNION SELECT m.roleid FROM pg_auth_members m JOIN reachable prior ON prior.oid=m.member
           WHERE m.inherit_option OR m.set_option
        ) SELECT r.rolname,(r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication) elevated
-           FROM reachable JOIN pg_roles r USING(oid) ORDER BY r.rolname`,
+           FROM reachable JOIN pg_roles r USING(oid) ORDER BY r.rolname COLLATE "C"`,
       [configuration.m05LoginRole],
     );
     if (
       m05OutboundClosure.rows.some(({ elevated }) => elevated) ||
-      m05OutboundClosure.rows.map(({ rolname }) => rolname).join(",") !==
-        [GROUP_M05, configuration.m05LoginRole].sort().join(",")
+      m05OutboundClosure.rows.map(({ rolname }) => rolname).join(",") !== expectedM05RoleList
     )
       throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
     const m05Acl = await client.query(
@@ -687,6 +688,9 @@ export async function validate(env = process.env) {
         session.create_privilege
       )
         throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("M04_")) throw error;
+      throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT", { cause: error });
     } finally {
       await m05Runtime.end().catch(() => undefined);
     }
@@ -700,7 +704,7 @@ export async function validate(env = process.env) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const result = await validate();
     console.log(

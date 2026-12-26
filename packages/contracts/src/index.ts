@@ -3,6 +3,7 @@ export * from "./enums.js";
 export * from "./m02.js";
 export * from "./m03.js";
 export * from "./m03-normalization.js";
+export { defaultCaseFoldUnicode15_1, isUnicode15_1Assigned } from "./m03-unicode-15-1.js";
 export * from "./m03-values.js";
 export * from "./m03-bundle.js";
 export * from "./m04.js";

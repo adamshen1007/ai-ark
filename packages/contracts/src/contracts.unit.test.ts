@@ -5,6 +5,7 @@ import {
   RepositoryClassificationSchema,
   TimestampSchema,
   canonicalJson,
+  compareUnsignedUtf8,
   parseOpaqueId,
 } from "./index.js";
 
@@ -33,5 +34,49 @@ describe("canonical contracts", () => {
   it("fails closed for invalid enum and ID inputs", () => {
     expect(() => RepositoryClassificationSchema.parse("LIKELY_SKILL")).toThrow();
     expect(() => parseOpaqueId("res", "user_0001")).toThrow("Invalid res opaque ID");
+  });
+
+  it("matches WHATWG TextEncoder unsigned UTF-8 byte order across ASCII, BMP, astral, and lone surrogates", () => {
+    const encoder = new TextEncoder();
+    const referenceCompare = (left: string, right: string): number =>
+      Buffer.compare(Buffer.from(encoder.encode(left)), Buffer.from(encoder.encode(right)));
+    const samples = [
+      "",
+      "a",
+      "ab",
+      "b",
+      "\u007f",
+      "\u0080",
+      "\u07ff",
+      "\u0800",
+      "\ud7ff",
+      "\ue000",
+      "\ufffc",
+      "\ufffd",
+      "\ufffe",
+      "\uffff",
+      "\u{10000}",
+      "\u{1f600}",
+      "\u{10ffff}",
+      "\ud800",
+      "\udbff",
+      "\udc00",
+      "\udfff",
+      "\ud800a",
+      "\ufffda",
+      "\ud800\ud800\udc00",
+      "\ufffd\u{10000}",
+      "a\ud800b",
+      "a\ue000b",
+      "a\u{10000}b",
+    ];
+    for (const left of samples) {
+      for (const right of samples) {
+        expect(
+          Math.sign(compareUnsignedUtf8(left, right)),
+          `${JSON.stringify(left)} vs ${JSON.stringify(right)}`,
+        ).toBe(Math.sign(referenceCompare(left, right)));
+      }
+    }
   });
 });

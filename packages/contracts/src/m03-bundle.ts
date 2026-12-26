@@ -49,6 +49,33 @@ const unique = <T extends z.ZodType>(schema: T, maximum: number) =>
     .refine(
       (values) => new Set(values.map((value) => JSON.stringify(value))).size === values.length,
     );
+const uniqueStrings = <T extends z.ZodType<string>>(schema: T, maximum: number) =>
+  z
+    .array(schema)
+    .max(maximum)
+    .refine((values) => new Set(values).size === values.length);
+
+function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function isOrderedByUnsignedUtf8(values: readonly string[]): boolean {
+  for (let index = 1; index < values.length; index += 1) {
+    if (compareUnsignedUtf8(values[index - 1] ?? "", values[index] ?? "") > 0) return false;
+  }
+  return true;
+}
+
+function isOrderedById(values: readonly Readonly<{ id: string }>[]): boolean {
+  for (let index = 1; index < values.length; index += 1) {
+    if (compareUnsignedUtf8(values[index - 1]?.id ?? "", values[index]?.id ?? "") > 0) return false;
+  }
+  return true;
+}
 
 function withoutSourceReferenceIds(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutSourceReferenceIds);
@@ -140,7 +167,7 @@ export const ExtractorRefV1Schema = strictObject({
     .string()
     .regex(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/u)
     .max(50),
-  ownedFieldKeys: unique(M03FieldKeySchema, M03_FIELD_KEYS.length).min(1),
+  ownedFieldKeys: uniqueStrings(M03FieldKeySchema, M03_FIELD_KEYS.length).min(1),
   configurationFingerprint: sha256,
   codeBundleFingerprint: sha256,
 }).superRefine((value, context) => {
@@ -180,9 +207,9 @@ export const ExtractionCandidateV1Schema = strictObject({
     "INVENTORY_ABSENCE",
     "SOURCE_REVISION_FALLBACK",
   ]),
-  sourceReferenceIds: unique(sourceReferenceId, 4096).min(1),
+  sourceReferenceIds: uniqueStrings(sourceReferenceId, 4096).min(1),
   confidence: z.number().min(0).max(1),
-  warningCodes: unique(M03WarningCodeSchema, 29),
+  warningCodes: uniqueStrings(M03WarningCodeSchema, 29),
   candidateFingerprint: sha256,
 }).superRefine((value, context) => {
   if (value.normalizedKey !== expectedCandidateNormalizedKey(value)) {
@@ -262,11 +289,11 @@ export const ExtractionConflictV1Schema = strictObject({
     "AI_DETERMINISTIC_DISAGREEMENT",
     "AI_MULTIPLE_INTERPRETATIONS",
   ]),
-  candidateIds: unique(candidateId, 8192),
-  aiProposalIds: unique(proposalId, 512),
+  candidateIds: uniqueStrings(candidateId, 8192),
+  aiProposalIds: uniqueStrings(proposalId, 512),
   preferredCandidateIdOrNull: z.null(),
   preferenceIsNonCanonicalGuidance: z.literal(false),
-  sourceReferenceIds: unique(sourceReferenceId, 4096).min(1),
+  sourceReferenceIds: uniqueStrings(sourceReferenceId, 4096).min(1),
 }).refine((value) => value.candidateIds.length + value.aiProposalIds.length >= 2);
 
 const finalFieldProposal = strictObject({
@@ -288,8 +315,8 @@ const finalFieldProposal = strictObject({
   ]),
   confidence: z.number().min(0).max(1),
   claimClass: z.literal("AI_INFERENCE"),
-  sourceReferenceIds: unique(sourceReferenceId, 4096).min(1),
-  warningCodes: unique(M03WarningCodeSchema, 29),
+  sourceReferenceIds: uniqueStrings(sourceReferenceId, 4096).min(1),
+  warningCodes: uniqueStrings(M03WarningCodeSchema, 29),
   proposalFingerprint: sha256,
 });
 
@@ -301,10 +328,10 @@ const ambiguityProposal = strictObject({
   subOperation: z.literal("DETECT_AMBIGUITY"),
   targetFieldKey: M03FieldKeySchema,
   reason: z.enum(["LOW_CONFIDENCE", "MULTIPLE_INTERPRETATIONS", "DETERMINISTIC_AI_DISAGREEMENT"]),
-  candidateIds: unique(candidateId, 8192),
-  interpretedAIProposalIds: unique(proposalId, 512),
+  candidateIds: uniqueStrings(candidateId, 8192),
+  interpretedAIProposalIds: uniqueStrings(proposalId, 512),
   confidence: z.literal(1),
-  sourceReferenceIds: unique(sourceReferenceId, 4096).min(1),
+  sourceReferenceIds: uniqueStrings(sourceReferenceId, 4096).min(1),
   warningCodes: z.tuple([]),
   proposalFingerprint: sha256,
 });
@@ -313,12 +340,9 @@ export const AIProposalV1Schema = z
   .discriminatedUnion("kind", [finalFieldProposal, ambiguityProposal])
   .superRefine((value, context) => {
     if (value.kind !== "FIELD_PROPOSAL") return;
-    if (
-      JSON.stringify(value.sourceReferenceIds) !==
-      JSON.stringify([...value.sourceReferenceIds].sort(compareUnsignedUtf8))
-    )
+    if (!isOrderedByUnsignedUtf8(value.sourceReferenceIds))
       context.addIssue({ code: "custom", message: "proposal references not canonical" });
-    if (JSON.stringify(value.value.sourceReferenceIds) !== JSON.stringify(value.sourceReferenceIds))
+    if (!stringArraysEqual(value.value.sourceReferenceIds, value.sourceReferenceIds))
       context.addIssue({ code: "custom", message: "proposal value reference mismatch" });
     const semantic = "proposalKind" in value.value ? value.value : null;
     const expectedWarnings = [
@@ -327,7 +351,7 @@ export const AIProposalV1Schema = z
         : []),
       ...(value.confidence < 0.6 ? (["LOW_CONFIDENCE"] as const) : []),
     ];
-    if (JSON.stringify(value.warningCodes) !== JSON.stringify(expectedWarnings))
+    if (!stringArraysEqual(value.warningCodes, expectedWarnings))
       context.addIssue({ code: "custom", message: "proposal warning ownership mismatch" });
     const validMapping = (() => {
       switch (value.subOperation) {
@@ -468,7 +492,7 @@ const policyVersionsSchema = strictObject({
   methodologyVersion: z.literal(M03_POLICY_VERSIONS.methodologyVersion),
 });
 
-export const StructuredExtractionBundleV1Schema = strictObject({
+const StructuredExtractionBundleV1BaseSchema = strictObject({
   schemaVersion: z.literal("M03_EXTRACTION_V1"),
   extractionId: contentId("ext_"),
   requestFingerprint: sha256,
@@ -520,9 +544,14 @@ export const StructuredExtractionBundleV1Schema = strictObject({
       }),
     )
     .max(M03_FIELD_KEYS.length),
-  warningCodes: unique(M03WarningCodeSchema, 29),
+  warningCodes: uniqueStrings(M03WarningCodeSchema, 29),
   createdAt: z.iso.datetime({ offset: true }),
-}).superRefine((value, context) => {
+});
+
+function validateBundleV1Invariants(
+  value: Omit<z.infer<typeof StructuredExtractionBundleV1BaseSchema>, "schemaVersion">,
+  context: { addIssue(issue: { code: "custom"; message: string }): void },
+): void {
   const completeness = validateCompleteM03FieldSet(value.fields);
   if (!completeness.ok) context.addIssue({ code: "custom", message: completeness.errorCode });
   if (
@@ -546,24 +575,11 @@ export const StructuredExtractionBundleV1Schema = strictObject({
   const ambiguityFields = new Set<string>();
   const matchedAIConflictIds = new Set<string>();
   const attemptIds = new Set(value.analysisAttempts.map((attempt) => attempt.id));
-  const sortedReferenceIds = [...value.sourceReferences]
-    .sort((left, right) => compareUnsignedUtf8(left.id, right.id))
-    .map(({ id }) => id);
-  if (
-    JSON.stringify(value.sourceReferences.map(({ id }) => id)) !==
-    JSON.stringify(sortedReferenceIds)
-  )
+  if (!isOrderedById(value.sourceReferences))
     context.addIssue({ code: "custom", message: "source reference order invalid" });
-  const sortedExtractorIds = [...value.extractorRefs]
-    .sort((left, right) => compareUnsignedUtf8(left.id, right.id))
-    .map(({ id }) => id);
-  if (
-    JSON.stringify(value.extractorRefs.map(({ id }) => id)) !== JSON.stringify(sortedExtractorIds)
-  )
+  if (!isOrderedById(value.extractorRefs))
     context.addIssue({ code: "custom", message: "extractor order invalid" });
-  if (
-    JSON.stringify(value.fields.map(({ fieldKey }) => fieldKey)) !== JSON.stringify(M03_FIELD_KEYS)
-  )
+  if (value.fields.some((field, index) => field.fieldKey !== M03_FIELD_KEYS[index]))
     context.addIssue({ code: "custom", message: "field registry order invalid" });
   if (value.analysisAttempts.some((attempt, index) => attempt.ordinal !== index))
     context.addIssue({ code: "custom", message: "analysis attempt order invalid" });
@@ -622,7 +638,7 @@ export const StructuredExtractionBundleV1Schema = strictObject({
           [...candidates, ...fieldProposals].flatMap((target) => target?.sourceReferenceIds ?? []),
         ),
       ].sort(compareUnsignedUtf8);
-      if (JSON.stringify(proposal.sourceReferenceIds) !== JSON.stringify(expectedReferences))
+      if (!stringArraysEqual(proposal.sourceReferenceIds, expectedReferences))
         context.addIssue({ code: "custom", message: "ambiguity source reference union invalid" });
       const field = fieldByKey.get(proposal.targetFieldKey);
       const aiConflicts = value.conflicts.filter(
@@ -660,11 +676,9 @@ export const StructuredExtractionBundleV1Schema = strictObject({
         const matchingConflicts = aiConflicts.filter(
           (conflict) =>
             conflict.reasonCode === expectedReason &&
-            JSON.stringify(conflict.candidateIds) === JSON.stringify(proposal.candidateIds) &&
-            JSON.stringify(conflict.aiProposalIds) ===
-              JSON.stringify(proposal.interpretedAIProposalIds) &&
-            JSON.stringify(conflict.sourceReferenceIds) ===
-              JSON.stringify(proposal.sourceReferenceIds),
+            stringArraysEqual(conflict.candidateIds, proposal.candidateIds) &&
+            stringArraysEqual(conflict.aiProposalIds, proposal.interpretedAIProposalIds) &&
+            stringArraysEqual(conflict.sourceReferenceIds, proposal.sourceReferenceIds),
         );
         const conflict = matchingConflicts[0];
         if (
@@ -676,12 +690,11 @@ export const StructuredExtractionBundleV1Schema = strictObject({
           context.addIssue({ code: "custom", message: "ambiguity conflict closure invalid" });
         else if (
           field.status !== "CONFLICTING" ||
-          JSON.stringify(field.deterministicCandidateIds) !==
-            JSON.stringify(proposal.candidateIds) ||
-          JSON.stringify(field.aiProposalIds) !==
-            JSON.stringify(proposal.interpretedAIProposalIds) ||
-          JSON.stringify(field.evidenceIds) !== JSON.stringify(proposal.sourceReferenceIds) ||
-          JSON.stringify(field.conflictIds) !== JSON.stringify([conflict.id])
+          !stringArraysEqual(field.deterministicCandidateIds, proposal.candidateIds) ||
+          !stringArraysEqual(field.aiProposalIds, proposal.interpretedAIProposalIds) ||
+          !stringArraysEqual(field.evidenceIds, proposal.sourceReferenceIds) ||
+          field.conflictIds.length !== 1 ||
+          field.conflictIds[0] !== conflict.id
         )
           context.addIssue({ code: "custom", message: "ambiguity conflict closure invalid" });
         else matchedAIConflictIds.add(conflict.id);
@@ -716,7 +729,12 @@ export const StructuredExtractionBundleV1Schema = strictObject({
     )
       context.addIssue({ code: "custom", message: "field registry reference invalid" });
   }
-});
+}
+
+export const StructuredExtractionBundleV1Schema =
+  StructuredExtractionBundleV1BaseSchema.superRefine((value, context) => {
+    validateBundleV1Invariants(value, context);
+  });
 
 export type StructuredExtractionBundleV1 = z.infer<typeof StructuredExtractionBundleV1Schema>;
 
@@ -764,18 +782,13 @@ export const StructuredExtractionBundleV2Schema = strictObject({
     context.addIssue({ code: "custom", message: "M03 bundle contains invalid Unicode scalar" });
     return;
   }
-  const {
-    m02InputProjection: _projection,
-    m02InputProjectionFingerprint: _projectionHash,
-    ...v1
-  } = value;
-  void _projection;
-  void _projectionHash;
-  const historicalValidation = StructuredExtractionBundleV1Schema.safeParse({
-    ...v1,
-    schemaVersion: "M03_EXTRACTION_V1",
+  const inheritedIssues: string[] = [];
+  validateBundleV1Invariants(value, {
+    addIssue(issue) {
+      inheritedIssues.push(issue.message);
+    },
   });
-  if (!historicalValidation.success)
+  if (inheritedIssues.length > 0)
     context.addIssue({ code: "custom", message: "inherited M03 bundle invariant failed" });
   const projection = value.m02InputProjection;
   const mismatch = (ok: boolean, message: string) => {
@@ -995,7 +1008,7 @@ export const ExtractionDiagnosticV1Schema = strictObject({
   sourceReferenceCount: nonnegativeInteger,
   conflictCount: nonnegativeInteger,
   retainedAnalysisAttempts: z.array(AnalysisAttemptV1Schema).max(2),
-  warningCodes: unique(M03WarningCodeSchema, M03_WARNING_CODES.length),
+  warningCodes: uniqueStrings(M03WarningCodeSchema, M03_WARNING_CODES.length),
   observedCounts: ObservedCountsV1Schema,
   safeContext: SafeContextV1Schema,
 });

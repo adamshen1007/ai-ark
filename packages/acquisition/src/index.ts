@@ -77,11 +77,14 @@ export interface InspectedPath {
   readonly reasonCodes: readonly string[];
 }
 
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const utf8LenientDecoder = new TextDecoder();
+
 export function inspectPath(path: string, policy = defaultAcquisitionPolicy): InspectedPath {
   const reasons: string[] = [];
   if (path.includes("\0")) reasons.push("PATH_NULL_BYTE");
   if (path.includes("\\")) reasons.push("PATH_BACKSLASH");
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) reasons.push("PATH_ABSOLUTE");
+  if (path.startsWith("/") || /^[A-Za-z]:/u.test(path)) reasons.push("PATH_ABSOLUTE");
   if (path.length === 0) reasons.push("PATH_EMPTY");
   if (Buffer.byteLength(path, "utf8") > policy.maxPathBytes) reasons.push("PATH_TOO_LONG");
 
@@ -91,7 +94,10 @@ export function inspectPath(path: string, policy = defaultAcquisitionPolicy): In
   } catch {
     reasons.push("PATH_INVALID_PERCENT_ENCODING");
   }
-  const segments = decoded.split("/");
+  if (decoded.includes("\0")) reasons.push("PATH_NULL_BYTE");
+  if (decoded.includes("\\")) reasons.push("PATH_BACKSLASH");
+  if (decoded.startsWith("/") || /^[A-Za-z]:/u.test(decoded)) reasons.push("PATH_ABSOLUTE");
+  const segments = decoded.split(/[\\/]/u);
   if (segments.some((segment) => segment === "..")) reasons.push("PATH_TRAVERSAL");
   if (segments.some((segment) => segment === "" || segment === "."))
     reasons.push("PATH_AMBIGUOUS_SEGMENT");
@@ -143,15 +149,25 @@ export function inspectContent(
 
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = utf8FatalDecoder.decode(bytes);
   } catch {
     return rejected("QUARANTINED", "INVALID_ENCODING");
   }
-  const controlBytes = [...bytes].filter((byte) => byte < 9 || (byte > 13 && byte < 32)).length;
+  let controlBytes = 0;
+  for (let index = 0; index < bytes.byteLength; index += 1) {
+    const byte = bytes[index] ?? 0;
+    if (byte < 9 || (byte > 13 && byte < 32)) controlBytes += 1;
+  }
   if (bytes.byteLength > 0 && controlBytes / bytes.byteLength > 0.01) {
     return rejected("QUARANTINED", "BINARY_CONTENT");
   }
-  const lineCount = text.length === 0 ? 0 : text.split(/\r?\n/u).length;
+  let lineCount = 0;
+  if (text.length > 0) {
+    lineCount = 1;
+    for (let index = 0; index < text.length; index += 1) {
+      if (text.charCodeAt(index) === 0x0a) lineCount += 1;
+    }
+  }
   if (lineCount > policy.maxLines) return rejected("SKIPPED", "LINE_LIMIT_EXCEEDED");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return {
@@ -176,7 +192,7 @@ function rejected(disposition: "SKIPPED" | "QUARANTINED", reason: string): Inspe
 }
 
 function isEncrypted(bytes: Uint8Array): boolean {
-  const prefix = new TextDecoder().decode(bytes.slice(0, 40));
+  const prefix = utf8LenientDecoder.decode(bytes.subarray(0, 40));
   return prefix.startsWith("-----BEGIN PGP MESSAGE-----") || prefix.startsWith("Salted__");
 }
 
@@ -237,16 +253,16 @@ export function inventoryDescriptors(
   descriptors: readonly SourceEntryDescriptor[],
   policy = defaultAcquisitionPolicy,
 ): InventoryResult {
-  const sorted = [...descriptors].sort(
-    (a, b) => entryPriority(b.path) - entryPriority(a.path) || comparePaths(a.path, b.path),
-  );
+  const sorted = descriptors
+    .map((descriptor) => ({ descriptor, priority: entryPriority(descriptor.path) }))
+    .sort((a, b) => b.priority - a.priority || comparePaths(a.descriptor.path, b.descriptor.path));
   const exact = new Set<string>();
   const folded = new Set<string>();
   const warnings: string[] = [];
   let total = 0;
   let selectedBytes = 0;
   let selectedCount = 0;
-  const entries = sorted.map((descriptor, index): SourceEntry => {
+  const entries = sorted.map(({ descriptor, priority }, index): SourceEntry => {
     const pathInspection = inspectPath(descriptor.path, policy);
     const reasons = [...pathInspection.reasonCodes];
     const normalized = pathInspection.normalizedPath;
@@ -260,10 +276,11 @@ export function inventoryDescriptors(
       if (descriptor.byteLength > policy.maxFileBytes) reasons.push("FILE_TOO_LARGE");
     }
     if (normalized !== null) {
+      const foldedPath = normalized.toLocaleLowerCase("en-US");
       if (exact.has(normalized)) reasons.push("DUPLICATE_PATH");
-      if (folded.has(normalized.toLocaleLowerCase("en-US"))) reasons.push("CASE_COLLISION");
+      if (folded.has(foldedPath)) reasons.push("CASE_COLLISION");
       exact.add(normalized);
-      folded.add(normalized.toLocaleLowerCase("en-US"));
+      folded.add(foldedPath);
     }
     if (index >= policy.maxEntries) reasons.push("ENTRY_LIMIT_EXCEEDED");
     if (reasons.length === 0) {
@@ -284,7 +301,7 @@ export function inventoryDescriptors(
       candidateFileClass: candidateFileClass(descriptor.path),
       sha256: null,
       objectKey: null,
-      priority: entryPriority(descriptor.path),
+      priority,
       disposition:
         reasons.length === 0
           ? "SELECTED"
@@ -546,6 +563,10 @@ export async function runAcquisition(
       documents: [],
     };
     await dependencies.jobs.saveResult(partialResult);
+    const descriptorByPath = new Map<string, SourceEntryDescriptor>();
+    for (const descriptor of descriptors) {
+      if (!descriptorByPath.has(descriptor.path)) descriptorByPath.set(descriptor.path, descriptor);
+    }
     for (const entry of inventory.entries) {
       if (entry.disposition !== "SELECTED") {
         entries.push(entry);
@@ -553,7 +574,7 @@ export async function runAcquisition(
       }
       const preFetchCancellation = await cancellationOutcome(dependencies.jobs, job.id);
       if (preFetchCancellation !== null) return preFetchCancellation;
-      const descriptor = descriptors.find(({ path }) => path === entry.originalPath);
+      const descriptor = descriptorByPath.get(entry.originalPath);
       if (descriptor === undefined) throw new Error("INVENTORY_DESCRIPTOR_MISSING");
       const content = await dependencies.provider.fetchEntry(resolved, descriptor);
       const postFetchCancellation = await cancellationOutcome(dependencies.jobs, job.id);
@@ -607,19 +628,30 @@ export async function runAcquisition(
       })),
     };
     await dependencies.jobs.save(job);
+    let selectedFileCount = 0;
+    let skippedFileCount = 0;
+    let quarantinedFileCount = 0;
+    let totalSelectedBytes = 0;
+    for (const entry of entries) {
+      if (entry.disposition === "ACQUIRED") {
+        selectedFileCount += 1;
+        totalSelectedBytes += entry.byteLength;
+      } else if (entry.disposition === "SKIPPED") {
+        skippedFileCount += 1;
+      } else if (entry.disposition === "QUARANTINED") {
+        quarantinedFileCount += 1;
+      }
+    }
     emit({
       stage: job.stage,
       event: "acquisition.completed",
       sourceSnapshotId: sourceSnapshot.id,
       providerRepositoryId: sourceSnapshot.providerRepositoryId,
       immutableRevision: sourceSnapshot.immutableRevision,
-      selectedFileCount: entries.filter(({ disposition }) => disposition === "ACQUIRED").length,
-      skippedFileCount: entries.filter(({ disposition }) => disposition === "SKIPPED").length,
-      quarantinedFileCount: entries.filter(({ disposition }) => disposition === "QUARANTINED")
-        .length,
-      totalSelectedBytes: entries
-        .filter(({ disposition }) => disposition === "ACQUIRED")
-        .reduce((totalBytes, entry) => totalBytes + entry.byteLength, 0),
+      selectedFileCount,
+      skippedFileCount,
+      quarantinedFileCount,
+      totalSelectedBytes,
     });
     return { job, result };
   } catch (error) {

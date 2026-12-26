@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   canonicalizeSpdx,
+  countUnicodeScalars,
   handleKey,
   isValidDependencyName,
   normalizeDependencyName,
@@ -21,22 +22,9 @@ const candidateId = contentId("cand_");
 const proposalId = contentId("aip_");
 const conflictId = contentId("conf_");
 const unicodeWhitespaceAtEdges = /^\p{White_Space}+|\p{White_Space}+$/gu;
-function unicodeScalarLength(value: string): number | null {
-  let count = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const trailing = value.charCodeAt(index + 1);
-      if (!(trailing >= 0xdc00 && trailing <= 0xdfff)) return null;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) return null;
-    count += 1;
-  }
-  return count;
-}
 const boundedScalarString = (minimum: number, maximum: number) =>
   z.string().superRefine((value, context) => {
-    const scalarLength = unicodeScalarLength(value);
+    const scalarLength = countUnicodeScalars(value);
     if (scalarLength === null || scalarLength < minimum || scalarLength > maximum)
       context.addIssue({ code: "custom", message: "invalid Unicode scalar string length" });
   });
@@ -44,13 +32,11 @@ const trimmedString = (maximum: number) =>
   boundedScalarString(1, maximum).refine(
     (value) => value === value.replace(unicodeWhitespaceAtEdges, "").normalize("NFC"),
   );
-const uniqueArray = <T extends z.ZodType>(schema: T, maximum = 4096) =>
+const uniqueStringArray = <T extends z.ZodType<string>>(schema: T, maximum = 4096) =>
   z
     .array(schema)
     .max(maximum)
-    .refine(
-      (values) => new Set(values.map((value) => JSON.stringify(value))).size === values.length,
-    );
+    .refine((values) => new Set(values).size === values.length);
 
 const ordinaryDocumentLocatorSchema = z
   .discriminatedUnion("type", [
@@ -284,7 +270,7 @@ const absenceReferenceSchema = strictObject({
   ownershipTopologyFingerprint: sha256,
   acquisitionResultFingerprint: sha256,
   predicate: z.enum(["CHANGELOG_SELECTOR_SET_EMPTY", "DEPRECATION_DECLARATION_ABSENT"]),
-  evaluatedSelectorPaths: uniqueArray(trimmedString(1000)),
+  evaluatedSelectorPaths: uniqueStringArray(trimmedString(1000)),
   contentHash: sha256,
   excerptHashOrNull: z.null(),
   excerptOrNull: z.null(),
@@ -313,8 +299,8 @@ export const ExactCommandV1Schema = strictObject({
   commandTextState: z.enum(["PRESENT", "WITHHELD_SECRET_LIKE", "WITHHELD_PERSONAL_CONTACT"]),
   commandTextOrNull: trimmedString(8000).nullable(),
   sourceContentHash: sha256,
-  sourceReferenceIds: uniqueArray(sourceReferenceId).min(1),
-  safetyIndicators: uniqueArray(CommandSafetyIndicatorV1Schema, 8),
+  sourceReferenceIds: uniqueStringArray(sourceReferenceId).min(1),
+  safetyIndicators: uniqueStringArray(CommandSafetyIndicatorV1Schema, 8),
 }).superRefine((value, context) => {
   if (value.commandTextState === "PRESENT") {
     if (value.commandTextOrNull === null) {
@@ -344,7 +330,7 @@ export const ExactCommandV1Schema = strictObject({
   }
 });
 
-const sourceIds = uniqueArray(sourceReferenceId).min(1);
+const sourceIds = uniqueStringArray(sourceReferenceId).min(1);
 const taxonomyBindingSchema = z.discriminatedUnion("mappingState", [
   strictObject({
     mappingState: z.literal("MATCHED"),
@@ -712,7 +698,7 @@ export const MaintenanceSignalsV1Schema = strictObject({
   currentChangelogEntryOrNull: trimmedString(200).nullable(),
   explicitDeprecation: z.boolean().nullable(),
   predecessorMetadataComplete: z.boolean(),
-  sourceReferenceIds: uniqueArray(sourceReferenceId),
+  sourceReferenceIds: uniqueStringArray(sourceReferenceId),
 }).refine((value) => value.changelogPresent || value.currentChangelogEntryOrNull === null);
 
 export const ExtractionValueSchemaByFieldV1 = {
@@ -781,12 +767,12 @@ const baseFieldResultSchema = strictObject({
     "NO_CLAIM",
   ]),
   confidence: z.number().min(0).max(1).nullable(),
-  deterministicCandidateIds: uniqueArray(candidateId, 8192),
-  aiProposalIds: uniqueArray(proposalId, 512),
-  evidenceIds: uniqueArray(sourceReferenceId, 4096),
-  conflictIds: uniqueArray(conflictId, 1024),
-  warningCodes: uniqueArray(M03WarningCodeSchema, 29),
-  extractorRefs: uniqueArray(extractorRefId, 128),
+  deterministicCandidateIds: uniqueStringArray(candidateId, 8192),
+  aiProposalIds: uniqueStringArray(proposalId, 512),
+  evidenceIds: uniqueStringArray(sourceReferenceId, 4096),
+  conflictIds: uniqueStringArray(conflictId, 1024),
+  warningCodes: uniqueStringArray(M03WarningCodeSchema, 29),
+  extractorRefs: uniqueStringArray(extractorRefId, 128),
 });
 
 export const ExtractionFieldResultV1Schema = baseFieldResultSchema.superRefine((value, context) => {

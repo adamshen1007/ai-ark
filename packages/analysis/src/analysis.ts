@@ -4,6 +4,7 @@ import {
   buildBoundedInputFingerprint,
   type BoundedClassificationInputV1,
 } from "@ai-ark/classification";
+import { compareUnsignedUtf8 } from "@ai-ark/contracts";
 
 export const CLASSIFICATION_ANALYSIS_LIMITS_V1 = Object.freeze({
   fileTreeEntries: 10_000,
@@ -147,15 +148,32 @@ function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
 }
 
-function byteSorted(values: Iterable<string>): string[] {
-  return [...values].sort((left, right) => Buffer.from(left).compare(Buffer.from(right)));
+function byteOrdered(values: readonly string[]): boolean {
+  for (let index = 1; index < values.length; index += 1) {
+    if (compareUnsignedUtf8(values[index - 1] ?? "", values[index] ?? "") >= 0) return false;
+  }
+  return true;
 }
 
-function byteOrdered(values: readonly string[]): boolean {
-  return values.every(
-    (value, index) =>
-      index === 0 || Buffer.from(values[index - 1] ?? "").compare(Buffer.from(value)) < 0,
-  );
+function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function codePointCount(value: string): number {
+  let count = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1;
+    }
+    count += 1;
+  }
+  return count;
 }
 
 function evidenceRoots(
@@ -275,56 +293,56 @@ function validateAnalysisRequestUnsafe(
   const candidateUsage = request.deterministicResult.candidateUsage;
   const declaredEvidenceIds = new Set(candidateUsage.flatMap((usage) => usage.evidenceIds));
   const declaredExcerptIds = new Set(candidateUsage.flatMap((usage) => usage.excerptEvidenceIds));
+  const rootsList = request.deterministicResult.roots;
+  const expectedEvidenceByRoot = new Map<string, string[]>(rootsList.map((root) => [root, []]));
+  const expectedExcerptsByRoot = new Map<string, string[]>(rootsList.map((root) => [root, []]));
+  for (const id of allowedEvidenceIds) {
+    const evidence = evidencePaths.get(id);
+    if (evidence === undefined) continue;
+    const matching = evidenceRoots(evidence.normalizedPath, rootsList);
+    const targetRoots =
+      evidence.usage === "ROOT_SCOPED"
+        ? matching.matchedRoots
+        : matching.outsideAllRoots
+          ? rootsList
+          : [];
+    const isExcerpt = allowedExcerptIds.has(id);
+    for (const root of new Set(targetRoots)) {
+      expectedEvidenceByRoot.get(root)?.push(id);
+      if (isExcerpt) expectedExcerptsByRoot.get(root)?.push(id);
+    }
+  }
+  for (const id of allowedExcerptIds) {
+    if (allowedEvidenceIds.has(id)) continue;
+    const evidence = evidencePaths.get(id);
+    if (evidence === undefined) continue;
+    const matching = evidenceRoots(evidence.normalizedPath, rootsList);
+    const targetRoots =
+      evidence.usage === "ROOT_SCOPED"
+        ? matching.matchedRoots
+        : matching.outsideAllRoots
+          ? rootsList
+          : [];
+    for (const root of new Set(targetRoots)) {
+      expectedExcerptsByRoot.get(root)?.push(id);
+    }
+  }
+  for (const ids of expectedEvidenceByRoot.values()) ids.sort(compareUnsignedUtf8);
+  for (const ids of expectedExcerptsByRoot.values()) ids.sort(compareUnsignedUtf8);
   if (
-    candidateUsage.length !== request.deterministicResult.roots.length ||
+    candidateUsage.length !== rootsList.length ||
     candidateUsage.some(
       (usage, index) =>
         JSON.stringify(Object.keys(usage).sort()) !== JSON.stringify(candidateUsageKeys) ||
-        usage.root !== request.deterministicResult.roots[index] ||
+        usage.root !== rootsList[index] ||
         hasDuplicates(usage.evidenceIds) ||
         hasDuplicates(usage.excerptEvidenceIds) ||
         !byteOrdered(usage.evidenceIds) ||
         !byteOrdered(usage.excerptEvidenceIds) ||
         usage.evidenceIds.some((id) => !allowedEvidenceIds.has(id)) ||
         usage.excerptEvidenceIds.some((id) => !allowedExcerptIds.has(id)) ||
-        JSON.stringify(usage.evidenceIds) !==
-          JSON.stringify(
-            byteSorted(
-              [...allowedEvidenceIds].filter((id) =>
-                (() => {
-                  const evidence = evidencePaths.get(id);
-                  if (evidence === undefined) return false;
-                  const matching = evidenceRoots(
-                    evidence.normalizedPath,
-                    request.deterministicResult.roots,
-                  );
-                  return evidence.usage === "ROOT_SCOPED"
-                    ? matching.matchedRoots.includes(usage.root)
-                    : matching.outsideAllRoots &&
-                        request.deterministicResult.roots.includes(usage.root);
-                })(),
-              ),
-            ),
-          ) ||
-        JSON.stringify(usage.excerptEvidenceIds) !==
-          JSON.stringify(
-            byteSorted(
-              [...allowedExcerptIds].filter((id) =>
-                (() => {
-                  const evidence = evidencePaths.get(id);
-                  if (evidence === undefined) return false;
-                  const matching = evidenceRoots(
-                    evidence.normalizedPath,
-                    request.deterministicResult.roots,
-                  );
-                  return evidence.usage === "ROOT_SCOPED"
-                    ? matching.matchedRoots.includes(usage.root)
-                    : matching.outsideAllRoots &&
-                        request.deterministicResult.roots.includes(usage.root);
-                })(),
-              ),
-            ),
-          ),
+        !stringArraysEqual(usage.evidenceIds, expectedEvidenceByRoot.get(usage.root) ?? []) ||
+        !stringArraysEqual(usage.excerptEvidenceIds, expectedExcerptsByRoot.get(usage.root) ?? []),
     ) ||
     (candidateUsage.length > 0 &&
       (declaredEvidenceIds.size !== allowedEvidenceIds.size ||
@@ -347,7 +365,7 @@ function validateAnalysisRequestUnsafe(
   for (const excerpt of bounded.excerpts) {
     const text = typeof excerpt.excerptUtf8 === "string" ? excerpt.excerptUtf8 : "";
     maximumExcerptBytes = Math.max(maximumExcerptBytes, encoder.encode(text).byteLength);
-    maximumExcerptScalars = Math.max(maximumExcerptScalars, Array.from(text).length);
+    maximumExcerptScalars = Math.max(maximumExcerptScalars, codePointCount(text));
   }
   const bytes = serializedBytes(request);
   return validateAnalysisPolicyUsage({
@@ -439,10 +457,10 @@ function validateResponse(request: AnalysisRequest, response: AnalysisResponse):
   }
 }
 
-function digest(value: unknown): string {
+function digestJson(serialized: string): string {
   // AnalysisRun request/response fingerprints bind the exact provider wire bytes. They are not
   // candidate/content/identity canonical fingerprints, and responses may contain decimal confidence.
-  return createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
+  return createHash("sha256").update(serialized, "utf8").digest("hex");
 }
 
 export class DeterministicClassificationAnalysisAdapter {
@@ -599,6 +617,9 @@ export class DeterministicClassificationAnalysisAdapter {
     repairCount = 0,
     simulatedDurationMs = 0,
   ) {
+    const requestJson = JSON.stringify(request);
+    const inputBytes = Buffer.byteLength(requestJson, "utf8");
+    const responseJson = response === null ? null : JSON.stringify(response);
     return {
       run: {
         operation: "CLASSIFY_REPOSITORY" as const,
@@ -611,8 +632,8 @@ export class DeterministicClassificationAnalysisAdapter {
         identityPolicyVersion: request.identityPolicyVersion,
         analysisPolicyVersion: request.analysisPolicyVersion,
         temperature: null,
-        requestFingerprint: digest(request),
-        responseFingerprint: response === null ? null : digest(response),
+        requestFingerprint: digestJson(requestJson),
+        responseFingerprint: responseJson === null ? null : digestJson(responseJson),
         status,
         reason,
         validationOutcome: reason ?? "VALID",
@@ -620,9 +641,9 @@ export class DeterministicClassificationAnalysisAdapter {
         repairCount,
         attempt: 1,
         boundedUsage: {
-          inputBytes: serializedBytes(request),
-          outputBytes: response === null ? 0 : serializedBytes(response),
-          estimatedInputTokens: Math.ceil(serializedBytes(request) / 4),
+          inputBytes,
+          outputBytes: responseJson === null ? 0 : Buffer.byteLength(responseJson, "utf8"),
+          estimatedInputTokens: Math.ceil(inputBytes / 4),
         },
         durationMs: Math.max(simulatedDurationMs, Date.now() - startedAt),
         startedAt: new Date(startedAt).toISOString(),

@@ -5,16 +5,22 @@ import { defaultCaseFoldUnicode15_1 } from "./m03-unicode-15-1.js";
 const unicodeWhitespace = /\p{White_Space}+/gu;
 const unicodeWhitespaceAtEdges = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
-export function containsOnlyUnicodeScalars(value: string): boolean {
+export function countUnicodeScalars(value: string): number | null {
+  let count = 0;
   for (let index = 0; index < value.length; index += 1) {
     const unit = value.charCodeAt(index);
     if (unit >= 0xd800 && unit <= 0xdbff) {
       const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return null;
       index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return null;
+    count += 1;
   }
-  return true;
+  return count;
+}
+
+export function containsOnlyUnicodeScalars(value: string): boolean {
+  return countUnicodeScalars(value) !== null;
 }
 
 export function containsOnlyUnicodeScalarStrings(value: unknown): boolean {
@@ -148,15 +154,53 @@ export function isValidDependencyName(
 }
 
 export function compareUnsignedUtf8(left: string, right: string): number {
-  const encoder = new TextEncoder();
-  const leftBytes = encoder.encode(left);
-  const rightBytes = encoder.encode(right);
-  const length = Math.min(leftBytes.length, rightBytes.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = (leftBytes[index] ?? 0) - (rightBytes[index] ?? 0);
-    if (difference !== 0) return difference;
+  if (left === right) return 0;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  const leftLength = left.length;
+  const rightLength = right.length;
+  while (leftIndex < leftLength && rightIndex < rightLength) {
+    let leftPoint = left.charCodeAt(leftIndex);
+    let rightPoint = right.charCodeAt(rightIndex);
+    if (leftPoint < 0xd800 && rightPoint < 0xd800) {
+      if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+      leftIndex += 1;
+      rightIndex += 1;
+      continue;
+    }
+    if (leftPoint >= 0xd800 && leftPoint <= 0xdbff) {
+      const next = leftIndex + 1 < leftLength ? left.charCodeAt(leftIndex + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        leftPoint = ((leftPoint - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        leftIndex += 2;
+      } else {
+        leftPoint = 0xfffd;
+        leftIndex += 1;
+      }
+    } else if (leftPoint >= 0xdc00 && leftPoint <= 0xdfff) {
+      leftPoint = 0xfffd;
+      leftIndex += 1;
+    } else {
+      leftIndex += 1;
+    }
+    if (rightPoint >= 0xd800 && rightPoint <= 0xdbff) {
+      const next = rightIndex + 1 < rightLength ? right.charCodeAt(rightIndex + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        rightPoint = ((rightPoint - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        rightIndex += 2;
+      } else {
+        rightPoint = 0xfffd;
+        rightIndex += 1;
+      }
+    } else if (rightPoint >= 0xdc00 && rightPoint <= 0xdfff) {
+      rightPoint = 0xfffd;
+      rightIndex += 1;
+    } else {
+      rightIndex += 1;
+    }
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
   }
-  return leftBytes.length - rightBytes.length;
+  return leftIndex < leftLength ? 1 : rightIndex < rightLength ? -1 : 0;
 }
 
 function serializeM03Json(value: unknown): string {

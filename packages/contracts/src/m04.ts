@@ -6,6 +6,7 @@ import {
   M03WarningCodeSchema,
   type M03FieldKey,
 } from "./m03.js";
+import { containsOnlyUnicodeScalars, countUnicodeScalars } from "./m03-normalization.js";
 import { DocumentLocatorV1Schema, ExtractionValueSchemaByFieldV1 } from "./m03-values.js";
 
 const strictObject = z.strictObject;
@@ -15,21 +16,10 @@ const gitSha40 = z.string().regex(/^[a-f0-9]{40}$/u);
 const contentId = (prefix: string) => z.string().regex(new RegExp(`^${prefix}[a-f0-9]{64}$`, "u"));
 const boundedScalarString = (maximum: number) =>
   z.string().superRefine((value, context) => {
-    let scalars = 0;
-    for (let index = 0; index < value.length; index += 1) {
-      const codeUnit = value.charCodeAt(index);
-      if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-        const trailing = value.charCodeAt(index + 1);
-        if (!(trailing >= 0xdc00 && trailing <= 0xdfff)) {
-          context.addIssue({ code: "custom", message: "invalid Unicode scalar string" });
-          return;
-        }
-        index += 1;
-      } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-        context.addIssue({ code: "custom", message: "invalid Unicode scalar string" });
-        return;
-      }
-      scalars += 1;
+    const scalars = countUnicodeScalars(value);
+    if (scalars === null) {
+      context.addIssue({ code: "custom", message: "invalid Unicode scalar string" });
+      return;
     }
     if (scalars > maximum)
       context.addIssue({ code: "custom", message: "Unicode scalar bound exceeded" });
@@ -83,23 +73,9 @@ export const M04_MATERIAL_REQUIREMENTS_V1 = [
 const idempotencyKeyEncoder = new TextEncoder();
 const idempotencyKeyDecoder = new TextDecoder("utf-8", { fatal: true });
 
-const hasOnlyUnicodeScalars = (value: string): boolean => {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const trailing = value.charCodeAt(index + 1);
-      if (!(trailing >= 0xdc00 && trailing <= 0xdfff)) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-};
-
 export const isValidM04IdempotencyKey = (value: string): boolean =>
   value.length > 0 &&
-  hasOnlyUnicodeScalars(value) &&
+  containsOnlyUnicodeScalars(value) &&
   idempotencyKeyEncoder.encode(value).byteLength <= 200;
 
 export const encodeM04IdempotencyKeyForDatabase = (value: string): string => {

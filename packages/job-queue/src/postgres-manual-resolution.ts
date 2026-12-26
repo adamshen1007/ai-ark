@@ -727,7 +727,7 @@ export class PostgresManualResolutionAdapter {
       await client.query("COMMIT");
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       client.release();
@@ -1906,7 +1906,7 @@ export class PostgresManualResolutionAdapter {
       if (this.catalogIdentity !== undefined) await client.query("SET CONSTRAINTS ALL IMMEDIATE");
       await client.query("COMMIT");
     } catch {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => undefined);
     } finally {
       client.release();
     }
