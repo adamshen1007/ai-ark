@@ -5,5 +5,8 @@ export * from "./fake-source-provider.js";
 export * from "./fixture-loader.js";
 export * from "./ids.js";
 export * from "./m03-genuine-bundle-fixture.js";
+export * from "./m06-db-fixture.js";
+export * from "./m06-fake-oidc-issuer.js";
+export * from "./m06-fixtures.js";
 export * from "./object-storage.js";
 export * from "./postgres-harness.js";

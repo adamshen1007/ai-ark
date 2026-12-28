@@ -20,8 +20,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["packages/**/*.integration.test.ts"],
-    passWithNoTests: true,
+    include: ["packages/**/*.integration.test.ts", "apps/**/*.integration.test.ts"],
+    passWithNoTests: false,
     fileParallelism: false,
     sequence: { concurrent: false },
   },

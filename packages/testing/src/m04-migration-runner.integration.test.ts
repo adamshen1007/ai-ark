@@ -83,9 +83,16 @@ async function disposableEnvironment(name: string): Promise<Record<string, strin
     AI_ARK_M04_DATABASE_LOGIN_ROLE: "ai_ark_m04_login",
     AI_ARK_M01_M02_DATABASE_LOGIN_ROLE: "ai_ark_m01_m02_login",
     AI_ARK_M05_DATABASE_LOGIN_ROLE: "ai_ark_m05_login",
+    AI_ARK_M06_API_DATABASE_LOGIN_ROLE: "ai_ark_m06_api_login",
+    AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE: "ai_ark_m06_projection_login",
     AI_ARK_M04_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m04_login", name),
     AI_ARK_M01_M02_DATABASE_WRITER_URL: harness.connectionUriForRole("ai_ark_m01_m02_login", name),
     AI_ARK_M05_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m05_login", name),
+    AI_ARK_M06_API_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m06_api_login", name),
+    AI_ARK_M06_PROJECTION_DATABASE_RUNTIME_URL: harness.connectionUriForRole(
+      "ai_ark_m06_projection_login",
+      name,
+    ),
   };
 }
 
@@ -126,15 +133,21 @@ describe("M04 migration runner", () => {
       AI_ARK_M04_DATABASE_LOGIN_ROLE: "ai_ark_m04_login",
       AI_ARK_M01_M02_DATABASE_LOGIN_ROLE: "ai_ark_m01_m02_login",
       AI_ARK_M05_DATABASE_LOGIN_ROLE: "ai_ark_m05_login",
+      AI_ARK_M06_API_DATABASE_LOGIN_ROLE: "ai_ark_m06_api_login",
+      AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE: "ai_ark_m06_projection_login",
       AI_ARK_M04_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m04_login"),
       AI_ARK_M01_M02_DATABASE_WRITER_URL: harness.connectionUriForRole("ai_ark_m01_m02_login"),
       AI_ARK_M05_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m05_login"),
+      AI_ARK_M06_API_DATABASE_RUNTIME_URL: harness.connectionUriForRole("ai_ark_m06_api_login"),
+      AI_ARK_M06_PROJECTION_DATABASE_RUNTIME_URL: harness.connectionUriForRole(
+        "ai_ark_m06_projection_login",
+      ),
     };
     await expect(
       migrate({ ...env, AI_ARK_DATABASE_OWNERSHIP_SENTINEL: "wrong-sentinel-value" }),
     ).rejects.toThrow("M04_DATABASE_SENTINEL_MISMATCH");
-    expect(await migrate(env)).toEqual({ appliedFrom: 0, total: 4 });
-    expect(await validate(env)).toMatchObject({ migrations: 4, tables: 10 });
+    expect(await migrate(env)).toEqual({ appliedFrom: 0, total: 5 });
+    expect(await validate(env)).toMatchObject({ migrations: 5, tables: 10 });
     const authority = new Client({ connectionString: env.AI_ARK_DATABASE_URL });
     await authority.connect();
     try {
@@ -223,7 +236,7 @@ describe("M04 migration runner", () => {
         } finally {
           await authority.query(revoke);
         }
-        await expect(validate(env), revoke).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), revoke).resolves.toMatchObject({ migrations: 5 });
       }
       await authority.query("ALTER ROLE ai_ark_m05_validator_probe CREATEROLE");
       await authority.query("GRANT ai_ark_m05_validator_probe TO ai_ark_m05_login");
@@ -237,7 +250,7 @@ describe("M04 migration runner", () => {
     } finally {
       await authority.end();
     }
-    expect(await migrate(env)).toEqual({ appliedFrom: 4, total: 4 });
+    expect(await migrate(env)).toEqual({ appliedFrom: 5, total: 5 });
   }, 120_000);
 
   it("rejects a nonexistent target schema before any predecessor or ledger side effect", async () => {
@@ -284,7 +297,7 @@ describe("M04 migration runner", () => {
             AND a.attname='idempotency_key'`,
       );
       expect(identity.rows).toEqual([{ column_uses_c: true, index_uses_c: true }]);
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       await owner.query(
         `ALTER TABLE m04_binding_requests
            ALTER COLUMN idempotency_key TYPE text COLLATE m04_numeric_icu`,
@@ -295,8 +308,8 @@ describe("M04 migration runner", () => {
         `ALTER TABLE m04_binding_requests
            ALTER COLUMN idempotency_key TYPE text COLLATE pg_catalog."C"`,
       );
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
-      await expect(migrate(env)).resolves.toEqual({ appliedFrom: 4, total: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
+      await expect(migrate(env)).resolves.toEqual({ appliedFrom: 5, total: 5 });
     } finally {
       await owner.end();
     }
@@ -306,8 +319,8 @@ describe("M04 migration runner", () => {
     for (const prefixLength of [1, 2]) {
       const env = await disposableEnvironment(`m04_prefix_${String(prefixLength)}`);
       await applyPrefix(env, prefixLength);
-      expect(await migrate(env)).toEqual({ appliedFrom: prefixLength, total: 4 });
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      expect(await migrate(env)).toEqual({ appliedFrom: prefixLength, total: 5 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     }
     const driftEnv = await disposableEnvironment("m04_prefix_drift");
     await applyPrefix(driftEnv, 1);
@@ -335,8 +348,8 @@ describe("M04 migration runner", () => {
     for (const [name, fault, expectedPrefix] of cases) {
       const env = await disposableEnvironment(`m04_interrupt_${name}`);
       await expect(migrate(env, fault)).rejects.toThrow(/M04_TEST_MIGRATION_INTERRUPTED/u);
-      expect(await migrate(env)).toEqual({ appliedFrom: expectedPrefix, total: 4 });
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      expect(await migrate(env)).toEqual({ appliedFrom: expectedPrefix, total: 5 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     }
   }, 240_000);
 
@@ -397,7 +410,7 @@ describe("M04 migration runner", () => {
       await client.query(mutate);
       await expect(validate(env), kind).rejects.toThrow("M04_SCHEMA_CATALOG_DRIFT");
       await client.query(restore);
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     }
     const originalFunction = (
       await client.query<{ definition: string }>(
@@ -411,7 +424,7 @@ describe("M04 migration runner", () => {
     await expect(validate(env)).rejects.toThrow("M04_SCHEMA_CATALOG_DRIFT");
     if (originalFunction === undefined) throw new Error("M04_FIXTURE_FUNCTION_MISSING");
     await client.query(originalFunction);
-    await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+    await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     await client.end();
   }, 240_000);
 
@@ -443,7 +456,7 @@ describe("M04 migration runner", () => {
               WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`,
       );
       expect(defaultPublicGrants.rows).toEqual([]);
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       for (const [grant, revoke] of [
         [
           "GRANT SELECT ON m04_binding_requests TO ai_ark_m01_m02_login",
@@ -473,7 +486,7 @@ describe("M04 migration runner", () => {
         await owner.query(grant);
         await expect(validate(env), grant).rejects.toThrow("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
         await owner.query(revoke);
-        await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       }
       const runtimePool = new Pool({ connectionString: env.AI_ARK_M04_DATABASE_RUNTIME_URL });
       const writerPool = new Pool({ connectionString: env.AI_ARK_M01_M02_DATABASE_WRITER_URL });
@@ -513,7 +526,7 @@ describe("M04 migration runner", () => {
           } finally {
             await owner.query(revoke);
           }
-          await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+          await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
         }
       } finally {
         await runtimePool.end();
@@ -527,7 +540,7 @@ describe("M04 migration runner", () => {
         await owner.query("REVOKE ai_ark_m04_extra_group FROM ai_ark_m04_login");
         await owner.query("DROP ROLE ai_ark_m04_extra_group");
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       await owner.query("CREATE ROLE ai_ark_m04_transitive_bridge NOLOGIN");
       await owner.query("GRANT ai_ark_m04_transitive_bridge TO ai_ark_m01_m02_writer");
       await owner.query("GRANT ai_ark_m04_runtime TO ai_ark_m04_transitive_bridge");
@@ -538,7 +551,7 @@ describe("M04 migration runner", () => {
         await owner.query("REVOKE ai_ark_m04_transitive_bridge FROM ai_ark_m01_m02_writer");
         await owner.query("DROP ROLE ai_ark_m04_transitive_bridge");
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     } finally {
       await owner.end();
     }
@@ -596,7 +609,7 @@ describe("M04 migration runner", () => {
         } finally {
           await owner.query(restore);
         }
-        await expect(validate(env), restore).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), restore).resolves.toMatchObject({ migrations: 5 });
       }
     } finally {
       await owner.end();
@@ -657,7 +670,7 @@ describe("M04 migration runner", () => {
           await owner.query(`REVOKE ${group} FROM ai_ark_hostile_login`);
           await owner.query(`GRANT ${group} TO ${legitimateLogin} WITH INHERIT TRUE`);
         }
-        await expect(validate(env), group).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), group).resolves.toMatchObject({ migrations: 5 });
       }
     } finally {
       await owner.end();
@@ -707,7 +720,7 @@ describe("M04 migration runner", () => {
         for (const object of transferred.reverse())
           await owner.query(`ALTER ${object} OWNER TO CURRENT_USER`);
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     } finally {
       await owner.end();
     }
@@ -748,7 +761,7 @@ describe("M04 migration runner", () => {
       await expect(
         PostgresEvidencePersistenceAdapterV1.open(runtime, options),
       ).resolves.toBeDefined();
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     } finally {
       await owner.end();
       await runtime.end();
@@ -811,7 +824,7 @@ describe("M04 migration runner", () => {
         } finally {
           await owner.query(revoke);
         }
-        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 5 });
       }
       for (const [grant, revoke, role, relation, column, privilege] of [
         [
@@ -885,7 +898,7 @@ describe("M04 migration runner", () => {
         } finally {
           await owner.query(revoke);
         }
-        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 5 });
       }
       for (const [grant, revoke] of [
         [
@@ -938,7 +951,7 @@ describe("M04 migration runner", () => {
         } finally {
           await owner.query(revoke);
         }
-        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 4 });
+        await expect(validate(env), grant).resolves.toMatchObject({ migrations: 5 });
       }
       await owner.query("CREATE ROLE ai_ark_acl_bridge NOLOGIN");
       await owner.query(
@@ -981,7 +994,7 @@ describe("M04 migration runner", () => {
         await owner.query("REVOKE ai_ark_m04_runtime FROM ai_ark_acl_bridge");
         await owner.query("DROP ROLE ai_ark_acl_bridge");
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       const after = await owner.query<{ count: string }>(
         "SELECT count(*) FROM public.m04_binding_requests",
       );
@@ -991,7 +1004,7 @@ describe("M04 migration runner", () => {
       await runtime.end();
       await writer.end();
     }
-  }, 120_000);
+  }, 300_000);
 
   it("bumps and rolls back all 18 predecessor fences and representative mutation verbs", async () => {
     const env = await disposableEnvironment("m04_all_predecessor_fences");
@@ -1370,7 +1383,7 @@ describe("M04 migration runner", () => {
           await runtime.end();
         }
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     } finally {
       await owner.end();
     }
@@ -1415,7 +1428,7 @@ describe("M04 migration runner", () => {
           "GRANT USAGE ON SEQUENCE public.m02_rejected_command_audits_id_seq TO ai_ark_m01_m02_writer",
         );
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
     } finally {
       await writer.end();
       await owner.end();
@@ -1527,7 +1540,7 @@ describe("M04 migration runner", () => {
           "ALTER TABLE public.acquisition_jobs ENABLE TRIGGER m03_m04_fence_acquisition_jobs_stmt",
         );
       }
-      await expect(validate(env)).resolves.toMatchObject({ migrations: 4 });
+      await expect(validate(env)).resolves.toMatchObject({ migrations: 5 });
       runtimePool = runtime();
       writerPool = writer();
       await openRuntime(runtimePool);

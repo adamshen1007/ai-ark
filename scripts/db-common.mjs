@@ -8,6 +8,9 @@ const { Client } = pg;
 export const MIGRATION_DIRECTORY = new URL("../packages/job-queue/migrations/", import.meta.url);
 export const M04_RUNTIME_MANIFEST_NAME = "003_m04_runtime_privileges.json";
 export const M05_RUNTIME_MANIFEST_NAME = "004_m05_runtime_privileges.json";
+export const M06_API_RUNTIME_MANIFEST_NAME = "005_m06_api_runtime_privileges.json";
+export const M06_IDENTITY_READ_OVERLAY_MANIFEST_NAME = "005_m06_identity_read_overlay.json";
+export const M06_PROJECTION_RUNTIME_MANIFEST_NAME = "005_m06_projection_runtime_privileges.json";
 export const FROZEN_MIGRATION_HASHES = Object.freeze({
   "001_m01_acquisition_jobs.sql":
     "4896d8240d81bcdacc8763c0ba4e09cc12ce17983519acb798612d29b4434958",
@@ -22,6 +25,14 @@ export const FROZEN_M05_MIGRATION_HASH =
   "8e0ebdc73bdee46a9b21a761ecfd2489f5c4112d7ba5bea3fe6ca3ba9a42fa37";
 export const FROZEN_M05_RUNTIME_MANIFEST_HASH =
   "1a6251b3e7a5155bb3d5fad9354247cd1b5d383db3b628d164d5af0fdd4f6a9f";
+export const FROZEN_M06_MIGRATION_HASH =
+  "14e2da0c0a04b3837c017795de5957968cca9e872b9070f0913afc7d7ddf1430";
+export const FROZEN_M06_API_RUNTIME_MANIFEST_HASH =
+  "74efae5f51f67b5b25ec54f0202504b6991bf5f6077970d20fc2950e215e7af1";
+export const FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH =
+  "92de207f07a96a89db6c79547b5d15cdb6d8e9f7b5a7306a89292d986a2d069f";
+export const FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH =
+  "887ff3dbbdbdbf203e87c6fe917d591cb85b434f327af048c6d1800503f4a2aa";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const compareUtf8 = (left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right));
@@ -169,6 +180,129 @@ const CLOSED_RUNTIME_OBJECTS = Object.freeze({
   },
 });
 
+export const CLOSED_M06_API_RELATIONS = Object.freeze([
+  {
+    name: "audit_chain_heads",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: ["last_event_fingerprint_or_null", "last_event_id_or_null", "last_sequence"],
+  },
+  { name: "audit_events", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "auth_transitions", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "blocker_overrides", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "command_requests", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "current_publications",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: [
+      "approved_snapshot_id_or_null",
+      "latest_historical_snapshot_id_or_null",
+      "latest_historical_status_or_null",
+      "latest_transition_id_or_null",
+      "pointer_version",
+    ],
+  },
+  { name: "delegations", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "editorial_reviews",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: [
+      "blocker_set_version",
+      "closed_at_or_null",
+      "decision_set_version",
+      "note_set_version",
+      "override_set_version",
+      "ready_at_or_null",
+      "record_version",
+      "state",
+    ],
+  },
+  { name: "field_decisions", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "global_auth_guard",
+    operations: ["SELECT"],
+    updateColumns: ["auth_set_version", "bootstrap_completed"],
+  },
+  { name: "invitations", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "outbox_events", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "principals",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: ["role_assignments_version", "status", "updated_at"],
+  },
+  { name: "publication_provenance", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "publication_snapshots", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "publication_status_transitions", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "resource_command_guards",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: ["guard_version"],
+  },
+  { name: "review_blockers", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "review_source_chunks", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "review_sources", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "reviewer_notes", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  { name: "role_assignments", operations: ["SELECT", "INSERT"], updateColumns: [] },
+  {
+    name: "sessions",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: [
+      "last_seen_at",
+      "revoked_at_or_null",
+      "revoked_reason_or_null",
+      "session_version",
+    ],
+  },
+]);
+
+export const CLOSED_M06_IDENTITY_READ_OVERLAY_RELATIONS = Object.freeze([
+  "acquisition_jobs",
+  "acquisition_results",
+  "candidate_root_ownership",
+  "candidate_roots",
+  "duplicate_candidates",
+  "fork_relationships",
+  "identity_decisions",
+  "m01_source_documents",
+  "m01_source_entries",
+  "m02_identity_handoff_markers",
+  "m02_jobs",
+  "m02_review_states",
+  "m03_extraction_bundle_chunks",
+  "m03_extraction_bundles",
+  "m04_binding_requests",
+  "m04_binding_results",
+  "m04_claim_evidence_links",
+  "m04_claims",
+  "m04_completeness_snapshots",
+  "m04_evidence_items",
+  "repository_candidate_root_order",
+  "resource_candidates",
+  "resource_identities",
+  "resource_source_links",
+  "resource_version_identities",
+  "resource_version_observations",
+  "source_repository_identities",
+  "source_repository_relationships",
+  "source_snapshots",
+]);
+
+export const CLOSED_M06_PROJECTION_RELATIONS = Object.freeze([
+  {
+    name: "outbox_delivery",
+    operations: ["SELECT", "INSERT"],
+    updateColumns: [
+      "attempt_count",
+      "delivered_at_or_null",
+      "delivery_version",
+      "last_error_code_or_null",
+      "lease_expires_at_or_null",
+      "lease_owner_or_null",
+      "status",
+    ],
+  },
+  { name: "outbox_events", operations: ["SELECT"], updateColumns: [] },
+]);
+
 export function validateRuntimePrivilegeManifest(rawBytes) {
   let manifest;
   try {
@@ -285,10 +419,111 @@ export function validateM05RuntimePrivilegeManifest(rawBytes) {
   return manifest;
 }
 
+export function validateM06ApiRuntimePrivilegeManifest(rawBytes) {
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes));
+  } catch {
+    throw new Error("M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+  }
+  const group = manifest?.groups?.[0];
+  if (
+    !exactKeys(manifest, ["schemaVersion", "groups"]) ||
+    manifest.schemaVersion !== "M06_API_RUNTIME_PRIVILEGES_V1" ||
+    !Array.isArray(manifest.groups) ||
+    manifest.groups.length !== 1 ||
+    !exactKeys(group, ["role", "relations", "functions", "sequences"]) ||
+    group.role !== "M06_API_GROUP" ||
+    JSON.stringify(group.functions) !== "[]" ||
+    JSON.stringify(group.sequences) !== "[]" ||
+    !Array.isArray(group.relations) ||
+    group.relations.some((entry) => !exactKeys(entry, ["name", "operations", "updateColumns"])) ||
+    JSON.stringify(group.relations) !== JSON.stringify(CLOSED_M06_API_RELATIONS) ||
+    Buffer.compare(Buffer.from(`${canonicalJson(manifest)}\n`, "utf8"), Buffer.from(rawBytes)) !== 0
+  )
+    throw new Error("M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+  return manifest;
+}
+
+export function validateM06IdentityReadOverlayManifest(rawBytes) {
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes));
+  } catch {
+    throw new Error("M06_IDENTITY_READ_OVERLAY_MANIFEST_INVALID");
+  }
+  const group = manifest?.groups?.[0];
+  if (
+    !exactKeys(manifest, ["schemaVersion", "groups"]) ||
+    manifest.schemaVersion !== "M06_IDENTITY_READ_OVERLAY_V1" ||
+    !Array.isArray(manifest.groups) ||
+    manifest.groups.length !== 1 ||
+    !exactKeys(group, ["role", "relations", "functions", "sequences"]) ||
+    group.role !== "M06_IDENTITY_READER_GROUP" ||
+    JSON.stringify(group.functions) !== JSON.stringify(["m03_m04_lock_predecessor_shared()"]) ||
+    JSON.stringify(group.sequences) !== "[]" ||
+    !Array.isArray(group.relations) ||
+    group.relations.some((entry) => !exactKeys(entry, ["name", "operations"])) ||
+    JSON.stringify(group.relations) !==
+      JSON.stringify(
+        CLOSED_M06_IDENTITY_READ_OVERLAY_RELATIONS.map((name) => ({
+          name,
+          operations: ["SELECT"],
+        })),
+      ) ||
+    Buffer.compare(Buffer.from(`${canonicalJson(manifest)}\n`, "utf8"), Buffer.from(rawBytes)) !== 0
+  )
+    throw new Error("M06_IDENTITY_READ_OVERLAY_MANIFEST_INVALID");
+  return manifest;
+}
+
+export function validateM06ProjectionRuntimePrivilegeManifest(rawBytes) {
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes));
+  } catch {
+    throw new Error("M06_PROJECTION_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+  }
+  const group = manifest?.groups?.[0];
+  if (
+    !exactKeys(manifest, ["schemaVersion", "groups"]) ||
+    manifest.schemaVersion !== "M06_PROJECTION_RUNTIME_PRIVILEGES_V1" ||
+    !Array.isArray(manifest.groups) ||
+    manifest.groups.length !== 1 ||
+    !exactKeys(group, ["role", "relations", "functions", "sequences"]) ||
+    group.role !== "M06_PROJECTION_GROUP" ||
+    JSON.stringify(group.functions) !== "[]" ||
+    JSON.stringify(group.sequences) !== "[]" ||
+    !Array.isArray(group.relations) ||
+    group.relations.some((entry) => !exactKeys(entry, ["name", "operations", "updateColumns"])) ||
+    JSON.stringify(group.relations) !== JSON.stringify(CLOSED_M06_PROJECTION_RELATIONS) ||
+    Buffer.compare(Buffer.from(`${canonicalJson(manifest)}\n`, "utf8"), Buffer.from(rawBytes)) !== 0
+  )
+    throw new Error("M06_PROJECTION_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+  return manifest;
+}
+
 export function m04MigrationIdentity(sqlHash, manifestHash) {
   if (![sqlHash, manifestHash].every((hash) => /^[0-9a-f]{64}$/u.test(hash)))
     throw new Error("M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
   return sha256(`AI_ARK_M04_003_MANIFEST_V2\n${sqlHash}\n${manifestHash}\n`);
+}
+
+export function m06MigrationIdentity(
+  sqlHash,
+  apiManifestHash,
+  overlayManifestHash,
+  projectionManifestHash,
+) {
+  if (
+    ![sqlHash, apiManifestHash, overlayManifestHash, projectionManifestHash].every((hash) =>
+      /^[0-9a-f]{64}$/u.test(hash),
+    )
+  )
+    throw new Error("M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+  return sha256(
+    `AI_ARK_M06_005_MANIFEST_V1\n${sqlHash}\n${apiManifestHash}\n${overlayManifestHash}\n${projectionManifestHash}\n`,
+  );
 }
 
 export function validateDatabaseSchemaName(schema) {
@@ -305,83 +540,126 @@ export function quoteDatabaseIdentifier(identifier) {
   return `"${validateDatabaseSchemaName(identifier).replaceAll('"', '""')}"`;
 }
 
-export function renderMigrationSql(sql, schema, manifest, m05LoginRole = "ai_ark_m05_login") {
+export function renderMigrationSql(
+  sql,
+  schema,
+  manifest,
+  m05LoginRole = "ai_ark_m05_login",
+  m06LoginRoles = {
+    apiLoginRole: "ai_ark_m06_api_login",
+    projectionLoginRole: "ai_ark_m06_projection_login",
+  },
+) {
   const schemaSql = quoteDatabaseIdentifier(schema);
   const m05 = manifest?.schemaVersion === "M05_RUNTIME_PRIVILEGES_V1";
+  const m06 = manifest?.schemaVersion === "M06_MIGRATION_005_MANIFEST_BUNDLE_V1";
+  const m04 = manifest !== undefined && !m05 && !m06;
   if (
-    sql.includes("<M04_RUNTIME_GRANTS>") !== (manifest !== undefined && !m05) ||
-    sql.includes("<M05_RUNTIME_GRANTS>") !== m05
+    sql.includes("<M04_RUNTIME_GRANTS>") !== m04 ||
+    sql.includes("<M05_RUNTIME_GRANTS>") !== m05 ||
+    sql.includes("<M06_RUNTIME_GRANTS>") !== m06
   )
-    throw new Error("M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+    throw new Error(
+      m06 ? "M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID" : "M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+    );
   const roleNames = {
     M01_M02_WRITER_GROUP: "ai_ark_m01_m02_writer",
     M04_RUNTIME_GROUP: "ai_ark_m04_runtime",
   };
-  const grants =
-    manifest === undefined
-      ? ""
-      : m05
-        ? [
-            ...manifest.groups[0].relations.map(
-              ({ name }) =>
-                `REVOKE ALL ON TABLE ai_ark_m05.${name} FROM PUBLIC, ai_ark_m05_writer;`,
-            ),
-            ...manifest.groups[0].relations.map(
-              ({ name, operations }) =>
-                `GRANT ${operations.join(",")} ON TABLE ai_ark_m05.${name} TO ai_ark_m05_writer;`,
-            ),
-          ].join("\n")
-        : [
-            ...[
-              ...new Set(
-                manifest.groups.flatMap((group) => group.relations.map(({ name }) => name)),
-              ),
+  let grants = "";
+  if (m05) {
+    grants = [
+      ...manifest.groups[0].relations.map(
+        ({ name }) => `REVOKE ALL ON TABLE ai_ark_m05.${name} FROM PUBLIC, ai_ark_m05_writer;`,
+      ),
+      ...manifest.groups[0].relations.map(
+        ({ name, operations }) =>
+          `GRANT ${operations.join(",")} ON TABLE ai_ark_m05.${name} TO ai_ark_m05_writer;`,
+      ),
+    ].join("\n");
+  } else if (m06) {
+    const apiRelations = manifest.api.groups[0].relations;
+    const projectionRelations = manifest.projection.groups[0].relations;
+    const overlayGroup = manifest.identityReadOverlay.groups[0];
+    grants = [
+      ...apiRelations.flatMap(({ name, operations, updateColumns }) => [
+        `GRANT ${operations.join(",")} ON TABLE ai_ark_m06.${name} TO ai_ark_m06_api;`,
+        ...(updateColumns.length > 0
+          ? [
+              `GRANT UPDATE (${updateColumns.join(",")}) ON TABLE ai_ark_m06.${name} TO ai_ark_m06_api;`,
             ]
-              .sort(compareUtf8)
-              .map(
-                (name) =>
-                  `REVOKE ALL ON TABLE ${schemaSql}.${name} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
-              ),
-            ...[...new Set(manifest.groups.flatMap((group) => group.functions))]
-              .sort(compareUtf8)
-              .map(
-                (signature) =>
-                  `REVOKE ALL ON FUNCTION ${schemaSql}.${signature} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
-              ),
-            ...[
-              ...new Set(
-                manifest.groups.flatMap((group) => group.sequences.map(({ name }) => name)),
-              ),
+          : []),
+      ]),
+      ...projectionRelations.flatMap(({ name, operations, updateColumns }) => [
+        `GRANT ${operations.join(",")} ON TABLE ai_ark_m06.${name} TO ai_ark_m06_projection;`,
+        ...(updateColumns.length > 0
+          ? [
+              `GRANT UPDATE (${updateColumns.join(",")}) ON TABLE ai_ark_m06.${name} TO ai_ark_m06_projection;`,
             ]
-              .sort(compareUtf8)
-              .map(
-                (name) =>
-                  `REVOKE ALL ON SEQUENCE ${schemaSql}.${name} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
-              ),
-            ...manifest.groups.flatMap((group) => {
-              const role = roleNames[group.role];
-              if (role === undefined) throw new Error("M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
-              return [
-                ...group.relations.map(
-                  ({ name, operations }) =>
-                    `GRANT ${operations.join(",")} ON TABLE ${schemaSql}.${name} TO ${role};`,
-                ),
-                ...group.functions.map(
-                  (signature) => `GRANT EXECUTE ON FUNCTION ${schemaSql}.${signature} TO ${role};`,
-                ),
-                ...group.sequences.map(
-                  ({ name, operations }) =>
-                    `GRANT ${operations.join(",")} ON SEQUENCE ${schemaSql}.${name} TO ${role};`,
-                ),
-              ];
-            }),
-          ].join("\n");
+          : []),
+      ]),
+      `GRANT USAGE ON SCHEMA ${schemaSql} TO ai_ark_m06_identity_reader;`,
+      ...overlayGroup.relations.map(
+        ({ name, operations }) =>
+          `GRANT ${operations.join(",")} ON TABLE ${schemaSql}.${name} TO ai_ark_m06_identity_reader;`,
+      ),
+      ...overlayGroup.functions.map(
+        (signature) =>
+          `GRANT EXECUTE ON FUNCTION ${schemaSql}.${signature} TO ai_ark_m06_identity_reader;`,
+      ),
+    ].join("\n");
+  } else if (m04) {
+    grants = [
+      ...[...new Set(manifest.groups.flatMap((group) => group.relations.map(({ name }) => name)))]
+        .sort(compareUtf8)
+        .map(
+          (name) =>
+            `REVOKE ALL ON TABLE ${schemaSql}.${name} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
+        ),
+      ...[...new Set(manifest.groups.flatMap((group) => group.functions))]
+        .sort(compareUtf8)
+        .map(
+          (signature) =>
+            `REVOKE ALL ON FUNCTION ${schemaSql}.${signature} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
+        ),
+      ...[...new Set(manifest.groups.flatMap((group) => group.sequences.map(({ name }) => name)))]
+        .sort(compareUtf8)
+        .map(
+          (name) =>
+            `REVOKE ALL ON SEQUENCE ${schemaSql}.${name} FROM PUBLIC, ai_ark_m01_m02_writer, ai_ark_m04_runtime;`,
+        ),
+      ...manifest.groups.flatMap((group) => {
+        const role = roleNames[group.role];
+        if (role === undefined) throw new Error("M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+        return [
+          ...group.relations.map(
+            ({ name, operations }) =>
+              `GRANT ${operations.join(",")} ON TABLE ${schemaSql}.${name} TO ${role};`,
+          ),
+          ...group.functions.map(
+            (signature) => `GRANT EXECUTE ON FUNCTION ${schemaSql}.${signature} TO ${role};`,
+          ),
+          ...group.sequences.map(
+            ({ name, operations }) =>
+              `GRANT ${operations.join(",")} ON SEQUENCE ${schemaSql}.${name} TO ${role};`,
+          ),
+        ];
+      }),
+    ].join("\n");
+  }
   validateDatabaseSchemaName(m05LoginRole);
+  const apiLoginRole = m06LoginRoles?.apiLoginRole ?? "ai_ark_m06_api_login";
+  const projectionLoginRole = m06LoginRoles?.projectionLoginRole ?? "ai_ark_m06_projection_login";
+  validateDatabaseSchemaName(apiLoginRole);
+  validateDatabaseSchemaName(projectionLoginRole);
   return sql
     .replaceAll("<S>", schemaSql)
-    .replaceAll("<M04_RUNTIME_GRANTS>", m05 ? "" : grants)
+    .replaceAll("<M04_RUNTIME_GRANTS>", m04 ? grants : "")
     .replaceAll("<M05_RUNTIME_GRANTS>", m05 ? grants : "")
-    .replaceAll("<M05_LOGIN>", m05LoginRole);
+    .replaceAll("<M06_RUNTIME_GRANTS>", m06 ? grants : "")
+    .replaceAll("<M05_LOGIN>", m05LoginRole)
+    .replaceAll("<M06_API_LOGIN>", apiLoginRole)
+    .replaceAll("<M06_PROJECTION_LOGIN>", projectionLoginRole);
 }
 
 const SAFE_DATABASE_ERROR_CODES = new Set([
@@ -409,6 +687,12 @@ const SAFE_DATABASE_ERROR_CODES = new Set([
   "M04_DATABASE_ROLE_AUTHORITY_DRIFT",
   "M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
   "M05_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+  "M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+  "M06_IDENTITY_READ_OVERLAY_MANIFEST_INVALID",
+  "M06_PROJECTION_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+  "M06_SCHEMA_CATALOG_DRIFT",
+  "M06_IMMUTABILITY_TRIGGER_DRIFT",
+  "M06_DATABASE_ROLE_AUTHORITY_DRIFT",
 ]);
 
 export function safeDatabaseErrorCode(error, fallback) {
@@ -465,6 +749,46 @@ export async function loadMigrations() {
         throw new Error("M04_FROZEN_MIGRATION_HASH_MISMATCH");
       if (filename === "004_m05_draft_projection.sql" && sqlHash !== FROZEN_M05_MIGRATION_HASH)
         throw new Error("M04_FROZEN_MIGRATION_HASH_MISMATCH");
+      if (filename === "005_m06_editorial_publication.sql" && sqlHash !== FROZEN_M06_MIGRATION_HASH)
+        throw new Error("M04_FROZEN_MIGRATION_HASH_MISMATCH");
+      if (filename === "005_m06_editorial_publication.sql") {
+        const [apiBytes, overlayBytes, projectionBytes] = await Promise.all([
+          readFile(new URL(M06_API_RUNTIME_MANIFEST_NAME, MIGRATION_DIRECTORY)),
+          readFile(new URL(M06_IDENTITY_READ_OVERLAY_MANIFEST_NAME, MIGRATION_DIRECTORY)),
+          readFile(new URL(M06_PROJECTION_RUNTIME_MANIFEST_NAME, MIGRATION_DIRECTORY)),
+        ]);
+        const apiManifest = validateM06ApiRuntimePrivilegeManifest(apiBytes);
+        const overlayManifest = validateM06IdentityReadOverlayManifest(overlayBytes);
+        const projectionManifest = validateM06ProjectionRuntimePrivilegeManifest(projectionBytes);
+        const apiHash = sha256(apiBytes);
+        const overlayHash = sha256(overlayBytes);
+        const projectionHash = sha256(projectionBytes);
+        if (apiHash !== FROZEN_M06_API_RUNTIME_MANIFEST_HASH)
+          throw new Error("M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+        if (overlayHash !== FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH)
+          throw new Error("M06_IDENTITY_READ_OVERLAY_MANIFEST_INVALID");
+        if (projectionHash !== FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH)
+          throw new Error("M06_PROJECTION_RUNTIME_PRIVILEGE_MANIFEST_INVALID");
+        return {
+          version: "005",
+          filename,
+          sha256: m06MigrationIdentity(sqlHash, apiHash, overlayHash, projectionHash),
+          sqlSha256: sqlHash,
+          manifestSha256: sha256(`${apiHash}\n${overlayHash}\n${projectionHash}\n`),
+          manifestHashes: {
+            api: apiHash,
+            identityReadOverlay: overlayHash,
+            projection: projectionHash,
+          },
+          manifest: {
+            schemaVersion: "M06_MIGRATION_005_MANIFEST_BUNDLE_V1",
+            api: apiManifest,
+            identityReadOverlay: overlayManifest,
+            projection: projectionManifest,
+          },
+          sql: sql.toString("utf8"),
+        };
+      }
       const manifestBytes =
         filename === "003_m04_evidence_binding.sql"
           ? await readFile(new URL(M04_RUNTIME_MANIFEST_NAME, MIGRATION_DIRECTORY))
@@ -515,6 +839,22 @@ export function databaseConfiguration(env = process.env) {
   const m04LoginRole = env.AI_ARK_M04_DATABASE_LOGIN_ROLE;
   const m01M02LoginRole = env.AI_ARK_M01_M02_DATABASE_LOGIN_ROLE;
   const m05LoginRole = env.AI_ARK_M05_DATABASE_LOGIN_ROLE;
+  const hasM06ApiKey = Object.prototype.hasOwnProperty.call(
+    env,
+    "AI_ARK_M06_API_DATABASE_LOGIN_ROLE",
+  );
+  const hasM06ProjectionKey = Object.prototype.hasOwnProperty.call(
+    env,
+    "AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE",
+  );
+  const m06ApiLoginRole =
+    !hasM06ApiKey && !hasM06ProjectionKey
+      ? "ai_ark_m06_api_login"
+      : env.AI_ARK_M06_API_DATABASE_LOGIN_ROLE;
+  const m06ProjectionLoginRole =
+    !hasM06ApiKey && !hasM06ProjectionKey
+      ? "ai_ark_m06_projection_login"
+      : env.AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE;
   if (
     !databaseUrl ||
     !environment ||
@@ -522,7 +862,9 @@ export function databaseConfiguration(env = process.env) {
     !ownershipSentinel ||
     !m04LoginRole ||
     !m01M02LoginRole ||
-    !m05LoginRole
+    !m05LoginRole ||
+    !m06ApiLoginRole ||
+    !m06ProjectionLoginRole
   )
     throw new Error("M04_DATABASE_CONFIGURATION_REQUIRED");
   validateDatabaseTarget({ databaseUrl, environment, allowedHosts });
@@ -533,9 +875,23 @@ export function databaseConfiguration(env = process.env) {
   validateDatabaseSchemaName(m04LoginRole);
   validateDatabaseSchemaName(m01M02LoginRole);
   validateDatabaseSchemaName(m05LoginRole);
-  if (new Set([m04LoginRole, m01M02LoginRole, m05LoginRole]).size !== 3)
+  validateDatabaseSchemaName(m06ApiLoginRole);
+  validateDatabaseSchemaName(m06ProjectionLoginRole);
+  if (
+    new Set([m04LoginRole, m01M02LoginRole, m05LoginRole, m06ApiLoginRole, m06ProjectionLoginRole])
+      .size !== 5
+  )
     throw new Error("M04_DATABASE_ROLE_CONFIGURATION_INVALID");
-  return { databaseUrl, schema, ownershipSentinel, m04LoginRole, m01M02LoginRole, m05LoginRole };
+  return {
+    databaseUrl,
+    schema,
+    ownershipSentinel,
+    m04LoginRole,
+    m01M02LoginRole,
+    m05LoginRole,
+    m06ApiLoginRole,
+    m06ProjectionLoginRole,
+  };
 }
 
 export async function connectDatabase(env = process.env) {
@@ -721,6 +1077,30 @@ export async function expectedM05SchemaCatalog(client, migration, m05LoginRole) 
     const rendered = renderMigrationSql(migration.sql, "public", migration.manifest, m05LoginRole)
       .replaceAll("SCHEMA ai_ark_m05", `SCHEMA ${scratch}`)
       .replaceAll("ai_ark_m05.", `${scratch}.`);
+    await client.query(rendered);
+    const catalog = await readSchemaCatalog(client, scratch);
+    await client.query("ROLLBACK");
+    return catalog;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function expectedM06SchemaCatalog(client, migration, schema, m06LoginRoles) {
+  const scratch = `m06_catalog_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
+  validateDatabaseSchemaName(scratch);
+  await client.query("BEGIN");
+  try {
+    const rendered = renderMigrationSql(
+      migration.sql,
+      schema,
+      migration.manifest,
+      "ai_ark_m05_login",
+      m06LoginRoles,
+    )
+      .replaceAll("SCHEMA ai_ark_m06", `SCHEMA ${scratch}`)
+      .replaceAll("ai_ark_m06.", `${scratch}.`);
     await client.query(rendered);
     const catalog = await readSchemaCatalog(client, scratch);
     await client.query("ROLLBACK");

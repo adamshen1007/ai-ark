@@ -1,10 +1,17 @@
 node_modules
 dist
+build
+.react-router
 .turbo
 coverage
+playwright-report
+test-results
 pnpm-lock.yaml
 packages/job-queue/migrations/003_m04_runtime_privileges.json
 packages/job-queue/migrations/004_m05_runtime_privileges.json
+packages/job-queue/migrations/005_m06_api_runtime_privileges.json
+packages/job-queue/migrations/005_m06_identity_read_overlay.json
+packages/job-queue/migrations/005_m06_projection_runtime_privileges.json
 docs/design
 docs/architecture/AI ARK*.md
 docs/product

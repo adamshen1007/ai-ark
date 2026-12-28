@@ -1,15 +1,25 @@
-import { describe, expect, it } from "vitest";
-
-import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+import { describe, expect, it } from "vitest";
 
 import {
   classifyBootstrap,
+  databaseConfiguration,
+  FROZEN_M06_API_RUNTIME_MANIFEST_HASH,
+  FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH,
+  FROZEN_M06_MIGRATION_HASH,
+  FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH,
   loadMigrations,
   m04MigrationIdentity,
+  m06MigrationIdentity,
+  renderMigrationSql,
   safeDatabaseErrorCode,
   validateDatabaseSchemaName,
   validateDatabaseTarget,
+  validateM06ApiRuntimePrivilegeManifest,
+  validateM06IdentityReadOverlayManifest,
+  validateM06ProjectionRuntimePrivilegeManifest,
   validateRuntimePrivilegeManifest,
 } from "./db-common.mjs";
 
@@ -76,6 +86,12 @@ describe("M04 database command safety", () => {
       "M04_DATABASE_SCHEMA_GUARD_FAILED",
       "M04_IDEMPOTENCY_COLLATION_DRIFT",
       "M05_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+      "M06_API_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+      "M06_IDENTITY_READ_OVERLAY_MANIFEST_INVALID",
+      "M06_PROJECTION_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
+      "M06_SCHEMA_CATALOG_DRIFT",
+      "M06_IMMUTABILITY_TRIGGER_DRIFT",
+      "M06_DATABASE_ROLE_AUTHORITY_DRIFT",
     ]) {
       expect(safeDatabaseErrorCode(new Error(code), "fallback")).toBe(code);
     }
@@ -142,5 +158,114 @@ describe("M04 database command safety", () => {
       expect(() => validateRuntimePrivilegeManifest(changed)).toThrow(
         "M04_RUNTIME_PRIVILEGE_MANIFEST_INVALID",
       );
+  });
+
+  it("binds all three M06 canonical manifests into migration 005 composite ledger identity", async () => {
+    const [apiRaw, overlayRaw, projectionRaw] = await Promise.all([
+      readFile(
+        new URL(
+          "../packages/job-queue/migrations/005_m06_api_runtime_privileges.json",
+          import.meta.url,
+        ),
+      ),
+      readFile(
+        new URL(
+          "../packages/job-queue/migrations/005_m06_identity_read_overlay.json",
+          import.meta.url,
+        ),
+      ),
+      readFile(
+        new URL(
+          "../packages/job-queue/migrations/005_m06_projection_runtime_privileges.json",
+          import.meta.url,
+        ),
+      ),
+    ]);
+
+    const apiManifest = validateM06ApiRuntimePrivilegeManifest(apiRaw);
+    const overlayManifest = validateM06IdentityReadOverlayManifest(overlayRaw);
+    const projectionManifest = validateM06ProjectionRuntimePrivilegeManifest(projectionRaw);
+    expect(apiManifest.schemaVersion).toBe("M06_API_RUNTIME_PRIVILEGES_V1");
+    expect(overlayManifest.schemaVersion).toBe("M06_IDENTITY_READ_OVERLAY_V1");
+    expect(projectionManifest.schemaVersion).toBe("M06_PROJECTION_RUNTIME_PRIVILEGES_V1");
+
+    const migrations = await loadMigrations();
+    expect(migrations).toHaveLength(5);
+    const m06 = migrations[4];
+    expect(m06.version).toBe("005");
+    expect(m06.filename).toBe("005_m06_editorial_publication.sql");
+    expect(m06.sqlSha256).toBe(FROZEN_M06_MIGRATION_HASH);
+    expect(m06.manifestHashes).toEqual({
+      api: FROZEN_M06_API_RUNTIME_MANIFEST_HASH,
+      identityReadOverlay: FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH,
+      projection: FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH,
+    });
+    expect(m06.sha256).toBe(
+      m06MigrationIdentity(
+        FROZEN_M06_MIGRATION_HASH,
+        FROZEN_M06_API_RUNTIME_MANIFEST_HASH,
+        FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH,
+        FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH,
+      ),
+    );
+    expect(
+      m06MigrationIdentity(
+        FROZEN_M06_MIGRATION_HASH,
+        "0".repeat(64),
+        FROZEN_M06_IDENTITY_READ_OVERLAY_MANIFEST_HASH,
+        FROZEN_M06_PROJECTION_RUNTIME_MANIFEST_HASH,
+      ),
+    ).not.toBe(m06.sha256);
+
+    const rendered = renderMigrationSql(m06.sql, "custom_predecessor", m06.manifest);
+    expect(rendered).toContain("CREATE SCHEMA ai_ark_m06;");
+    expect(rendered).toContain(
+      'GRANT USAGE ON SCHEMA "custom_predecessor" TO ai_ark_m06_identity_reader;',
+    );
+    expect(rendered).not.toContain("<M06_");
+  });
+
+  it("requires distinct validated M06 API and projection login roles in databaseConfiguration", () => {
+    const validEnv = {
+      AI_ARK_DATABASE_URL: ["postgres://owner", "fixture@127.0.0.1:5432/ai_ark_test"].join(":"),
+      AI_ARK_DATABASE_ENVIRONMENT: "test",
+      AI_ARK_DATABASE_ALLOWED_HOSTS: "127.0.0.1",
+      AI_ARK_DATABASE_OWNERSHIP_SENTINEL: "fixture-disposable-sentinel",
+      AI_ARK_M04_DATABASE_LOGIN_ROLE: "ai_ark_m04_login",
+      AI_ARK_M01_M02_DATABASE_LOGIN_ROLE: "ai_ark_m01_m02_login",
+      AI_ARK_M05_DATABASE_LOGIN_ROLE: "ai_ark_m05_login",
+      AI_ARK_M06_API_DATABASE_LOGIN_ROLE: "ai_ark_m06_api_login",
+      AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE: "ai_ark_m06_projection_login",
+    };
+    expect(databaseConfiguration(validEnv)).toMatchObject({
+      m06ApiLoginRole: "ai_ark_m06_api_login",
+      m06ProjectionLoginRole: "ai_ark_m06_projection_login",
+    });
+    expect(() =>
+      databaseConfiguration({ ...validEnv, AI_ARK_M06_API_DATABASE_LOGIN_ROLE: "" }),
+    ).toThrow("M04_DATABASE_CONFIGURATION_REQUIRED");
+    expect(() =>
+      databaseConfiguration({
+        ...validEnv,
+        AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE: "ai_ark_m06_api_login",
+      }),
+    ).toThrow("M04_DATABASE_ROLE_CONFIGURATION_INVALID");
+
+    // Predecessor M04/M05 env objects omitting both M06 role keys default to standard M06 login roles,
+    // while partial M06 role specification fails closed.
+    const {
+      AI_ARK_M06_API_DATABASE_LOGIN_ROLE: _api,
+      AI_ARK_M06_PROJECTION_DATABASE_LOGIN_ROLE: _proj,
+      ...legacyM05Env
+    } = validEnv;
+    void _api;
+    void _proj;
+    expect(databaseConfiguration(legacyM05Env)).toMatchObject({
+      m06ApiLoginRole: "ai_ark_m06_api_login",
+      m06ProjectionLoginRole: "ai_ark_m06_projection_login",
+    });
+    expect(() =>
+      databaseConfiguration({ ...legacyM05Env, AI_ARK_M06_API_DATABASE_LOGIN_ROLE: "custom_api" }),
+    ).toThrow("M04_DATABASE_CONFIGURATION_REQUIRED");
   });
 });

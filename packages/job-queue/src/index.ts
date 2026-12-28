@@ -14,6 +14,15 @@ export * from "./postgres-manual-resolution.js";
 export * from "./postgres-system-identity.js";
 export * from "./postgres-evidence-persistence.js";
 export * from "./postgres-draft-persistence.js";
+export * from "./postgres-m06-authority.js";
+export * from "./postgres-m06-transaction.js";
+export * from "./postgres-m06-auth.js";
+export * from "./postgres-m06-audit.js";
+export * from "./postgres-m06-editorial.js";
+export * from "./postgres-m06-publication.js";
+export * from "./postgres-m06-identity-overlay.js";
+export * from "./postgres-m06-source-evidence.js";
+export * from "./m06-oidc-authenticator.js";
 
 const stageOrder: readonly AcquisitionStage[] = [
   "RECEIVED",

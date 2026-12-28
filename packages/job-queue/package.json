@@ -24,6 +24,7 @@
     "@ai-ark/draft-generation": "workspace:*",
     "@ai-ark/evidence": "workspace:*",
     "@ai-ark/identity": "workspace:*",
+    "jose": "6.3.1",
     "pg": "8.22.0"
   },
   "devDependencies": {
