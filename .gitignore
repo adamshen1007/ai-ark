@@ -2,7 +2,11 @@ node_modules/
 .turbo/
 .pnpm-store/
 dist/
+build/
+.react-router/
 coverage/
+playwright-report/
+test-results/
 *.tsbuildinfo
 .env
 .env.*

@@ -14,6 +14,12 @@
     { "path": "./packages/identity" },
     { "path": "./packages/extraction" },
     { "path": "./packages/evidence" },
-    { "path": "./packages/draft-generation" }
+    { "path": "./packages/draft-generation" },
+    { "path": "./packages/audit" },
+    { "path": "./packages/security" },
+    { "path": "./packages/editorial" },
+    { "path": "./packages/publication" },
+    { "path": "./packages/ui" },
+    { "path": "./apps/editorial" }
   ]
 }

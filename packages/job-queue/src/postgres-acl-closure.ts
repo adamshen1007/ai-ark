@@ -15,13 +15,47 @@ export interface M04RuntimePrivilegesManifest {
   groups: readonly M04RuntimePrivilegesManifestGroup[];
 }
 
+export interface M06ColumnRuntimePrivilegesManifestGroup {
+  role: "M06_API_GROUP" | "M06_PROJECTION_GROUP";
+  relations: readonly {
+    name: string;
+    operations: readonly string[];
+    updateColumns: readonly string[];
+  }[];
+  functions: readonly string[];
+  sequences: readonly { name: string; operations: readonly string[] }[];
+}
+
+export interface M06ColumnRuntimePrivilegesManifest {
+  schemaVersion: string;
+  groups: readonly M06ColumnRuntimePrivilegesManifestGroup[];
+}
+
+export interface M06IdentityReadOverlayManifestGroup {
+  role: "M06_IDENTITY_READER_GROUP";
+  relations: readonly { name: string; operations: readonly string[] }[];
+  functions: readonly string[];
+  sequences: readonly { name: string; operations: readonly string[] }[];
+}
+
+export interface M06IdentityReadOverlayManifest {
+  schemaVersion: string;
+  groups: readonly M06IdentityReadOverlayManifestGroup[];
+}
+
+const FROZEN_M04_MANIFEST_SHA256 =
+  "09de293bd6132c124c086d4d3e75a357e6867383d36821602c53e5b496a8a991";
+const FROZEN_M06_API_MANIFEST_SHA256 =
+  "74efae5f51f67b5b25ec54f0202504b6991bf5f6077970d20fc2950e215e7af1";
+const FROZEN_M06_OVERLAY_MANIFEST_SHA256 =
+  "92de207f07a96a89db6c79547b5d15cdb6d8e9f7b5a7306a89292d986a2d069f";
+const FROZEN_M06_PROJECTION_MANIFEST_SHA256 =
+  "887ff3dbbdbdbf203e87c6fe917d591cb85b434f327af048c6d1800503f4a2aa";
+
 const manifestPromise = readFile(
   new URL("../migrations/003_m04_runtime_privileges.json", import.meta.url),
 ).then((bytes): M04RuntimePrivilegesManifest => {
-  if (
-    createHash("sha256").update(bytes).digest("hex") !==
-    "09de293bd6132c124c086d4d3e75a357e6867383d36821602c53e5b496a8a991"
-  )
+  if (createHash("sha256").update(bytes).digest("hex") !== FROZEN_M04_MANIFEST_SHA256)
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
   const manifest = JSON.parse(bytes.toString("utf8")) as M04RuntimePrivilegesManifest;
   if (manifest.schemaVersion !== "M04_RUNTIME_PRIVILEGES_V2" || manifest.groups.length !== 2)
@@ -29,8 +63,56 @@ const manifestPromise = readFile(
   return manifest;
 });
 
+const m06ApiManifestPromise = readFile(
+  new URL("../migrations/005_m06_api_runtime_privileges.json", import.meta.url),
+).then((bytes): M06ColumnRuntimePrivilegesManifest => {
+  if (createHash("sha256").update(bytes).digest("hex") !== FROZEN_M06_API_MANIFEST_SHA256)
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const manifest = JSON.parse(bytes.toString("utf8")) as M06ColumnRuntimePrivilegesManifest;
+  if (manifest.schemaVersion !== "M06_API_RUNTIME_PRIVILEGES_V1" || manifest.groups.length !== 1)
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  return manifest;
+});
+
+const m06OverlayManifestPromise = readFile(
+  new URL("../migrations/005_m06_identity_read_overlay.json", import.meta.url),
+).then((bytes): M06IdentityReadOverlayManifest => {
+  if (createHash("sha256").update(bytes).digest("hex") !== FROZEN_M06_OVERLAY_MANIFEST_SHA256)
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const manifest = JSON.parse(bytes.toString("utf8")) as M06IdentityReadOverlayManifest;
+  if (manifest.schemaVersion !== "M06_IDENTITY_READ_OVERLAY_V1" || manifest.groups.length !== 1)
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  return manifest;
+});
+
+const m06ProjectionManifestPromise = readFile(
+  new URL("../migrations/005_m06_projection_runtime_privileges.json", import.meta.url),
+).then((bytes): M06ColumnRuntimePrivilegesManifest => {
+  if (createHash("sha256").update(bytes).digest("hex") !== FROZEN_M06_PROJECTION_MANIFEST_SHA256)
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const manifest = JSON.parse(bytes.toString("utf8")) as M06ColumnRuntimePrivilegesManifest;
+  if (
+    manifest.schemaVersion !== "M06_PROJECTION_RUNTIME_PRIVILEGES_V1" ||
+    manifest.groups.length !== 1
+  )
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  return manifest;
+});
+
 export function loadM04RuntimePrivilegesManifest(): Promise<M04RuntimePrivilegesManifest> {
   return manifestPromise;
+}
+
+export function loadM06ApiRuntimePrivilegesManifest(): Promise<M06ColumnRuntimePrivilegesManifest> {
+  return m06ApiManifestPromise;
+}
+
+export function loadM06IdentityReadOverlayManifest(): Promise<M06IdentityReadOverlayManifest> {
+  return m06OverlayManifestPromise;
+}
+
+export function loadM06ProjectionRuntimePrivilegesManifest(): Promise<M06ColumnRuntimePrivilegesManifest> {
+  return m06ProjectionManifestPromise;
 }
 
 const fail = (): never => {
@@ -50,6 +132,33 @@ interface AclRow {
 const cell = (kind: string, name: string, grantee: string, privilege: string): string =>
   JSON.stringify([kind, name, grantee, privilege]);
 
+async function isM06IdentityOverlayInstalled(
+  client: PoolClient,
+  namespaceOid: string,
+): Promise<boolean> {
+  const probe = (
+    await client.query<{
+      m06_schema_exists: boolean;
+      reader_role_exists: boolean;
+      reader_has_usage: boolean;
+    }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='ai_ark_m06') m06_schema_exists,
+              EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ai_ark_m06_identity_reader' AND NOT rolcanlogin) reader_role_exists,
+              EXISTS (
+                SELECT 1 FROM pg_namespace n,
+                  LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) acl
+                 WHERE n.oid=$1::oid
+                   AND acl.grantee=(SELECT oid FROM pg_roles WHERE rolname='ai_ark_m06_identity_reader')
+                   AND acl.privilege_type='USAGE'
+              ) reader_has_usage`,
+      [namespaceOid],
+    )
+  ).rows[0];
+  if (probe === undefined) return false;
+  if (!probe.m06_schema_exists) return false;
+  return probe.reader_role_exists && probe.reader_has_usage;
+}
+
 /** Close every application ACL, including grants to roles other than the configured LOGINs. */
 export async function assertExactApplicationAcl(
   client: PoolClient,
@@ -58,19 +167,49 @@ export async function assertExactApplicationAcl(
   loginRole: string,
   currentGroupRole: "ai_ark_m01_m02_writer" | "ai_ark_m04_runtime",
   peerLoginRole: string,
+  m06ApiLoginRole = "ai_ark_m06_api_login",
 ): Promise<void> {
   const manifest = await manifestPromise;
+  const overlayInstalled = await isM06IdentityOverlayInstalled(client, namespaceOid);
+  const overlayManifest = overlayInstalled ? await m06OverlayManifestPromise : undefined;
   const roleNames = {
     M01_M02_WRITER_GROUP: "ai_ark_m01_m02_writer",
     M04_RUNTIME_GROUP: "ai_ark_m04_runtime",
   } as const;
+  const queriedGroupNames = overlayInstalled
+    ? [...Object.values(roleNames), "ai_ark_m06_identity_reader"]
+    : Object.values(roleNames);
   const roles = (
-    await client.query<{ name: string; oid: string }>(
-      "SELECT rolname name,oid::text oid FROM pg_roles WHERE rolname=ANY($1::text[])",
-      [Object.values(roleNames)],
+    await client.query<{
+      name: string;
+      oid: string;
+      can_login: boolean;
+      is_superuser: boolean;
+      bypass_rls: boolean;
+      can_create_role: boolean;
+      can_create_database: boolean;
+      can_replicate: boolean;
+    }>(
+      `SELECT rolname name,oid::text oid,rolcanlogin can_login,rolsuper is_superuser,
+              rolbypassrls bypass_rls,rolcreaterole can_create_role,
+              rolcreatedb can_create_database,rolreplication can_replicate
+         FROM pg_roles WHERE rolname=ANY($1::text[])`,
+      [queriedGroupNames],
     )
   ).rows;
-  if (roles.length !== 2) fail();
+  if (
+    roles.length !== queriedGroupNames.length ||
+    roles.some(
+      (role) =>
+        role.can_login ||
+        role.is_superuser ||
+        role.bypass_rls ||
+        role.can_create_role ||
+        role.can_create_database ||
+        role.can_replicate,
+    )
+  )
+    fail();
   const expected = new Set<string>();
   for (const group of manifest.groups) {
     if (!(group.role in roleNames)) fail();
@@ -86,6 +225,18 @@ export async function assertExactApplicationAcl(
         expected.add(cell("sequence", sequence.name, oid, operation));
     for (const signature of group.functions)
       expected.add(cell("function", signature, oid, "EXECUTE"));
+  }
+  if (overlayManifest !== undefined) {
+    const readerOid = roles.find((row) => row.name === "ai_ark_m06_identity_reader")?.oid;
+    if (readerOid === undefined) throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+    const overlayGroup = overlayManifest.groups[0];
+    if (overlayGroup === undefined) throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+    expected.add(cell("schema", schema, readerOid, "USAGE"));
+    for (const relation of overlayGroup.relations)
+      for (const operation of relation.operations)
+        expected.add(cell("relation", relation.name, readerOid, operation));
+    for (const signature of overlayGroup.functions)
+      expected.add(cell("function", signature, readerOid, "EXECUTE"));
   }
   const rows = (
     await client.query<AclRow>(
@@ -286,12 +437,23 @@ export async function assertExactApplicationAcl(
            JOIN pg_roles parent ON parent.rolname=i.group_name
            LEFT JOIN pg_auth_members direct
              ON direct.roleid=parent.oid AND direct.member=i.member_oid`,
-      [Object.values(roleNames)],
+      [queriedGroupNames],
     )
   ).rows;
+  const expectedInboundByGroup = new Map<string, string>([
+    [currentGroupRole, loginRole],
+    [
+      currentGroupRole === "ai_ark_m04_runtime" ? "ai_ark_m01_m02_writer" : "ai_ark_m04_runtime",
+      peerLoginRole,
+    ],
+  ]);
+  if (overlayInstalled) {
+    if (m06ApiLoginRole === loginRole || m06ApiLoginRole === peerLoginRole) fail();
+    expectedInboundByGroup.set("ai_ark_m06_identity_reader", m06ApiLoginRole);
+  }
   if (
-    inbound.length !== 2 ||
-    Object.values(roleNames).some(
+    inbound.length !== queriedGroupNames.length ||
+    queriedGroupNames.some(
       (groupRole) => inbound.filter((row) => row.group_name === groupRole).length !== 1,
     ) ||
     inbound.some(
@@ -299,8 +461,57 @@ export async function assertExactApplicationAcl(
         !row.login ||
         !row.inherit_option ||
         row.admin_option !== false ||
-        row.member_name !== (row.group_name === currentGroupRole ? loginRole : peerLoginRole),
+        row.member_name !== expectedInboundByGroup.get(row.group_name),
     )
   )
     fail();
+  if (overlayInstalled) {
+    const readerLoginAuthority = (
+      await client.query<{
+        role_name: string;
+        can_login: boolean;
+        is_superuser: boolean;
+        bypass_rls: boolean;
+        can_create_role: boolean;
+        can_create_database: boolean;
+        can_replicate: boolean;
+        is_owner: boolean;
+      }>(
+        `WITH RECURSIVE reachable(oid) AS (
+           SELECT oid FROM pg_roles WHERE rolname=$2
+           UNION
+           SELECT m.roleid FROM reachable prior
+             JOIN pg_auth_members m ON m.member=prior.oid
+            WHERE m.inherit_option OR m.set_option
+         )
+         SELECT r.rolname role_name,r.rolcanlogin can_login,r.rolsuper is_superuser,
+                r.rolbypassrls bypass_rls,r.rolcreaterole can_create_role,
+                r.rolcreatedb can_create_database,r.rolreplication can_replicate,
+                r.oid=n.nspowner is_owner
+           FROM reachable JOIN pg_roles r ON r.oid=reachable.oid
+             CROSS JOIN pg_namespace n WHERE n.oid=$1::oid`,
+        [namespaceOid, m06ApiLoginRole],
+      )
+    ).rows;
+    const expectedM06Reachable = new Set([
+      m06ApiLoginRole,
+      "ai_ark_m06_api",
+      "ai_ark_m06_identity_reader",
+    ]);
+    if (
+      readerLoginAuthority.length !== 3 ||
+      readerLoginAuthority.some(
+        (role) =>
+          !expectedM06Reachable.has(role.role_name) ||
+          role.can_login !== (role.role_name === m06ApiLoginRole) ||
+          role.is_superuser ||
+          role.bypass_rls ||
+          role.can_create_role ||
+          role.can_create_database ||
+          role.can_replicate ||
+          role.is_owner,
+      )
+    )
+      fail();
+  }
 }

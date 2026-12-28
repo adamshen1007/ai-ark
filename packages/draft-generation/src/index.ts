@@ -2080,3 +2080,5 @@ function failed(
     code,
   };
 }
+
+export * from "./historical-closure.js";

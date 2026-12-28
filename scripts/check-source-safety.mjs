@@ -19,7 +19,7 @@ export function inspectSourceSafetyText(source) {
   return prohibited.filter((pattern) => pattern.test(source)).map((pattern) => pattern.toString());
 }
 
-const ignoredDirectories = new Set(["dist", "node_modules", ".turbo"]);
+const ignoredDirectories = new Set(["dist", "build", ".react-router", "node_modules", ".turbo"]);
 
 async function scan(path, failures) {
   let entries;

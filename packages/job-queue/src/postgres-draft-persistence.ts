@@ -15,6 +15,9 @@ import {
   type AcceptedBindingSnapshotV1,
   type DraftRevisionV1,
   type GenerateDraftRequestV1,
+  type HistoricalDraftClosureReadPortV1,
+  type HistoricalDraftClosureReadResultV1,
+  type M05InputManifestV1,
   type M05PolicyArtifactsV1,
 } from "@ai-ark/contracts";
 import {
@@ -24,7 +27,9 @@ import {
 } from "@ai-ark/evidence";
 import {
   assertM05FingerprintReuseBytesV1,
+  buildM05HistoricalDraftClosureV1,
   validateDraftPersistenceCandidateV1,
+  verifyM05HistoricalDraftClosureV1,
 } from "@ai-ark/draft-generation";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 
@@ -231,7 +236,7 @@ interface StoredRequestRow extends QueryResultRow {
   result_sha256: string;
 }
 
-export class PostgresDraftPersistenceAdapterV1 {
+export class PostgresDraftPersistenceAdapterV1 implements HistoricalDraftClosureReadPortV1 {
   readonly #schemaSql = '"ai_ark_m05"';
   readonly #prefix = randomBytes(8).toString("hex");
   #sequence = 0;
@@ -955,6 +960,26 @@ export class PostgresDraftPersistenceAdapterV1 {
     source: AcceptedBindingSnapshotV1;
     policy: M05PolicyArtifactsV1;
   } {
+    const validated = this.validateClosureRow(row, { useStoredProviderConfigAuthority: false });
+    return {
+      request: validated.request,
+      revision: validated.revision,
+      source: validated.source,
+      policy: validated.policy,
+    };
+  }
+
+  private validateClosureRow(
+    row: StoredRow,
+    options: { readonly useStoredProviderConfigAuthority: boolean },
+  ): {
+    request: GenerateDraftRequestV1;
+    revision: DraftRevisionV1;
+    source: AcceptedBindingSnapshotV1;
+    policy: M05PolicyArtifactsV1;
+    manifest: M05InputManifestV1;
+    inputPayload: Buffer;
+  } {
     const inputPayload = Buffer.concat(row.chunk_payloads);
     if (
       row.chunk_payloads.length !== row.chunk_count ||
@@ -1066,6 +1091,11 @@ export class PostgresDraftPersistenceAdapterV1 {
       !equal(parsedManifest.chunkHashes, row.stored_chunk_hashes)
     )
       throw new Error("M05_PERSISTENCE_INTEGRITY_FAILED");
+    const trustedProviderConfigs = options.useStoredProviderConfigAuthority
+      ? policy.providerConfigOrNull === null
+        ? []
+        : [policy.providerConfigOrNull]
+      : this.options.trustedProviderConfigs;
     validateDraftPersistenceCandidateV1(
       {
         request,
@@ -1079,9 +1109,9 @@ export class PostgresDraftPersistenceAdapterV1 {
         generationFingerprint: row.generation_fingerprint,
         revision,
       },
-      this.options.trustedProviderConfigs,
+      trustedProviderConfigs,
     );
-    return { request, revision, source, policy };
+    return { request, revision, source, policy, manifest: parsedManifest, inputPayload };
   }
 
   public async findByRequest(
@@ -1795,6 +1825,106 @@ export class PostgresDraftPersistenceAdapterV1 {
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  public asHistoricalDraftClosureReadPort(): HistoricalDraftClosureReadPortV1 {
+    return {
+      readVerifiedClosure: (revisionId, expectedRecordFingerprint, expectedInputFingerprint) =>
+        this.readVerifiedClosure(revisionId, expectedRecordFingerprint, expectedInputFingerprint),
+    };
+  }
+
+  public async readVerifiedClosure(
+    revisionId: string,
+    expectedRecordFingerprint: string,
+    expectedInputFingerprint: string,
+  ): Promise<HistoricalDraftClosureReadResultV1> {
+    if (!/^drv_[a-f0-9]{64}$/u.test(revisionId)) {
+      return { kind: "NOT_FOUND" };
+    }
+    let client: PoolClient;
+    try {
+      client = await this.pool.connect();
+    } catch {
+      return { kind: "UNAVAILABLE" };
+    }
+    try {
+      await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await this.assertAuthority(client);
+      const rawCount = await this.count(client, "revisions", "revision_id=$1", [revisionId]);
+      const rawRequestCount = await this.count(client, "requests", "revision_id=$1", [revisionId]);
+      const keys = await this.requestKeys(client, "q.revision_id=$1", [revisionId]);
+      if (rawCount === 0) {
+        if (rawRequestCount !== 0 || keys.length !== 0)
+          throw new Error("M05_PERSISTENCE_INTEGRITY_FAILED");
+        await this.assertAuthority(client);
+        await client.query("COMMIT");
+        return { kind: "NOT_FOUND" };
+      }
+      if (rawCount !== 1 || rawRequestCount !== keys.length || keys.length === 0)
+        throw new Error("M05_PERSISTENCE_INTEGRITY_FAILED");
+      const firstValidated = this.validateClosureRow(
+        await this.rowByKey(client, exactlyOne(keys.slice(0, 1))),
+        { useStoredProviderConfigAuthority: true },
+      );
+      const firstSemanticBytes = canonicalBytes(
+        Object.fromEntries(
+          Object.entries(firstValidated.request).filter(([key]) => key !== "idempotencyKey"),
+        ),
+      );
+      for (const encodedKey of keys.slice(1)) {
+        const aliasRequest = this.validateRequestRow(
+          await this.requestRowByKey(client, encodedKey),
+          firstValidated.revision,
+        );
+        const aliasSemanticBytes = canonicalBytes(
+          Object.fromEntries(
+            Object.entries(aliasRequest).filter(([key]) => key !== "idempotencyKey"),
+          ),
+        );
+        if (!firstSemanticBytes.equals(aliasSemanticBytes)) {
+          throw new Error("M05_CONTENT_HASH_COLLISION");
+        }
+      }
+      const closure = buildM05HistoricalDraftClosureV1({
+        canonicalRequest: firstValidated.request,
+        draftRevision: firstValidated.revision,
+        acceptedBindingSnapshot: firstValidated.source,
+        policyArtifacts: firstValidated.policy,
+        inputManifest: firstValidated.manifest,
+      });
+      if (!firstValidated.inputPayload.equals(canonicalBytes(closure.canonicalInput))) {
+        throw new Error("M05_PERSISTENCE_INTEGRITY_FAILED");
+      }
+      const verified = verifyM05HistoricalDraftClosureV1(
+        closure,
+        revisionId,
+        expectedRecordFingerprint,
+        expectedInputFingerprint,
+      );
+      await this.assertAuthority(client);
+      await client.query("COMMIT");
+      return verified;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      const message = error instanceof Error ? error.message : "";
+      if (message === "M05_DATABASE_ROLE_AUTHORITY_DRIFT") {
+        return { kind: "AUTHORITY_INVALID" };
+      }
+      if (
+        (message.startsWith("M05_") &&
+          /(?:INTEGRITY|COLLISION|AUTHORITY|ATOM|MANDATORY|SOURCE|EXPECTED_BINDING|CAPACITY)/u.test(
+            message,
+          )) ||
+        (error instanceof Error &&
+          (error.name === "ZodError" || error.name === "SyntaxError" || error.name === "TypeError"))
+      ) {
+        return { kind: "INTEGRITY_FAILED" };
+      }
+      return { kind: "UNAVAILABLE" };
     } finally {
       client.release();
     }

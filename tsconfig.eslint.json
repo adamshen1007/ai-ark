@@ -1,14 +1,18 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "noEmit": true,
     "paths": {
       "@ai-ark/acquisition": ["./packages/acquisition/src/index.ts"],
       "@ai-ark/analysis": ["./packages/analysis/src/index.ts"],
+      "@ai-ark/audit": ["./packages/audit/src/index.ts"],
       "@ai-ark/classification": ["./packages/classification/src/index.ts"],
       "@ai-ark/config": ["./packages/config/src/index.ts"],
       "@ai-ark/contracts": ["./packages/contracts/src/index.ts"],
       "@ai-ark/draft-generation": ["./packages/draft-generation/src/index.ts"],
+      "@ai-ark/editorial": ["./packages/editorial/src/index.ts"],
       "@ai-ark/evidence": ["./packages/evidence/src/index.ts"],
       "@ai-ark/extraction": ["./packages/extraction/src/index.ts"],
       "@ai-ark/github-source": ["./packages/github-source/src/index.ts"],
@@ -16,8 +20,12 @@
       "@ai-ark/job-queue": ["./packages/job-queue/src/index.ts"],
       "@ai-ark/object-storage": ["./packages/object-storage/src/index.ts"],
       "@ai-ark/observability": ["./packages/observability/src/index.ts"],
-      "@ai-ark/testing": ["./packages/testing/src/index.ts"]
+      "@ai-ark/publication": ["./packages/publication/src/index.ts"],
+      "@ai-ark/security": ["./packages/security/src/index.ts"],
+      "@ai-ark/security/test-authenticator": ["./packages/security/src/test-authenticator.ts"],
+      "@ai-ark/testing": ["./packages/testing/src/index.ts"],
+      "@ai-ark/ui": ["./packages/ui/src/index.ts"]
     }
   },
-  "include": ["*.ts", "packages/**/*.ts"]
+  "include": ["*.ts", "packages/**/*.ts", "packages/**/*.tsx", "apps/**/*.ts", "apps/**/*.tsx"]
 }

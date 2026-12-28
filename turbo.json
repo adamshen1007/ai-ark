@@ -3,12 +3,26 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["src/**", "package.json", "tsconfig*.json"],
-      "outputs": ["dist/**"]
+      "inputs": [
+        "src/**",
+        "app/**",
+        "package.json",
+        "tsconfig*.json",
+        "react-router.config.ts",
+        "vite.config.ts"
+      ],
+      "outputs": ["dist/**", "build/**"]
     },
     "typecheck": {
       "dependsOn": ["^build"],
-      "inputs": ["src/**", "package.json", "tsconfig*.json"],
+      "inputs": [
+        "src/**",
+        "app/**",
+        "package.json",
+        "tsconfig*.json",
+        "react-router.config.ts",
+        "vite.config.ts"
+      ],
       "outputs": []
     },
     "clean": {

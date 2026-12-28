@@ -6,8 +6,9 @@ import {
   assertM04IdempotencyCollation,
   connectDatabase,
   databaseConfiguration,
-  expectedSchemaCatalog,
   expectedM05SchemaCatalog,
+  expectedM06SchemaCatalog,
+  expectedSchemaCatalog,
   loadMigrations,
   quoteDatabaseIdentifier,
   readSchemaCatalog,
@@ -38,14 +39,51 @@ const immutableTables = [
   ...requiredTables.slice(1).filter((table) => table !== "m03_m04_predecessor_fence"),
 ];
 
+const m06ImmutableTables = [
+  "invitations",
+  "role_assignments",
+  "delegations",
+  "auth_transitions",
+  "review_sources",
+  "review_source_chunks",
+  "field_decisions",
+  "reviewer_notes",
+  "review_blockers",
+  "blocker_overrides",
+  "publication_snapshots",
+  "publication_provenance",
+  "publication_status_transitions",
+  "command_requests",
+  "audit_events",
+  "outbox_events",
+];
+
+const m06MutableTables = [
+  "global_auth_guard",
+  "principals",
+  "sessions",
+  "resource_command_guards",
+  "editorial_reviews",
+  "current_publications",
+  "audit_chain_heads",
+  "outbox_delivery",
+];
+
+const m06AllTables = [...m06ImmutableTables, ...m06MutableTables];
+
 const GROUP_M04 = "ai_ark_m04_runtime";
 const GROUP_WRITER = "ai_ark_m01_m02_writer";
 const GROUP_M05 = "ai_ark_m05_writer";
+const GROUP_M06_API = "ai_ark_m06_api";
+const GROUP_M06_READER = "ai_ark_m06_identity_reader";
+const GROUP_M06_PROJECTION = "ai_ark_m06_projection";
 const FENCE_FUNCTIONS = [
   "m03_m04_lock_predecessor_shared()",
   "m03_m04_lock_predecessor_exclusive()",
   "m03_m04_bump_predecessor_epoch()",
 ];
+
+const compareUtf8 = (left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right));
 
 function runtimeConnectionUrl(env, ownerUrl, role, key) {
   const value = env[key];
@@ -76,6 +114,7 @@ async function validateExactAclClosure(
   namespaceOid,
   schema,
   manifest,
+  m06OverlayManifest,
   byName,
   configuration,
 ) {
@@ -97,6 +136,18 @@ async function validateExactAclClosure(
       for (const operation of sequence.operations)
         expected.add(cell("sequence", sequence.name, grantee, operation));
     for (const signature of group.functions)
+      expected.add(cell("function", signature, grantee, "EXECUTE"));
+  }
+  if (m06OverlayManifest !== undefined) {
+    const readerOid = byName.get(GROUP_M06_READER)?.oid;
+    if (readerOid === undefined) throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+    const grantee = String(readerOid);
+    const overlayGroup = m06OverlayManifest.groups[0];
+    expected.add(cell("schema", schema, grantee, "USAGE"));
+    for (const relation of overlayGroup.relations)
+      for (const operation of relation.operations)
+        expected.add(cell("relation", relation.name, grantee, operation));
+    for (const signature of overlayGroup.functions)
       expected.add(cell("function", signature, grantee, "EXECUTE"));
   }
   const actual = await client.query(
@@ -188,6 +239,10 @@ async function validateExactAclClosure(
     [namespaceOid],
   );
   if (columns.rowCount !== 0) throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const checkedGroups =
+    m06OverlayManifest !== undefined
+      ? [GROUP_WRITER, GROUP_M04, GROUP_M06_READER]
+      : [GROUP_WRITER, GROUP_M04];
   const inbound = await client.query(
     `WITH RECURSIVE inbound(group_name,member_oid) AS (
        SELECT parent.rolname,m.member FROM pg_auth_members m
@@ -203,22 +258,35 @@ async function validateExactAclClosure(
          JOIN pg_roles parent ON parent.rolname=i.group_name
          LEFT JOIN pg_auth_members direct
            ON direct.roleid=parent.oid AND direct.member=i.member_oid`,
-    [[GROUP_WRITER, GROUP_M04]],
+    [checkedGroups],
   );
+  const expectedInboundCount = m06OverlayManifest !== undefined ? 3 : 2;
   if (
-    inbound.rowCount !== 2 ||
+    inbound.rowCount !== expectedInboundCount ||
     inbound.rows.filter(
       (row) => row.group_name === GROUP_WRITER && row.member_name === configuration.m01M02LoginRole,
     ).length !== 1 ||
     inbound.rows.filter(
       (row) => row.group_name === GROUP_M04 && row.member_name === configuration.m04LoginRole,
     ).length !== 1 ||
+    (m06OverlayManifest !== undefined &&
+      inbound.rows.filter(
+        (row) =>
+          row.group_name === GROUP_M06_READER && row.member_name === configuration.m06ApiLoginRole,
+      ).length !== 1) ||
     inbound.rows.some((row) => !row.login || !row.inherit_option || row.admin_option !== false)
   )
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
 }
 
-async function validateRoleAuthority(client, schema, configuration, manifest, env) {
+async function validateRoleAuthority(
+  client,
+  schema,
+  configuration,
+  manifest,
+  m06OverlayManifest,
+  env,
+) {
   const namespace = await client.query(
     `SELECT oid,nspname,nspowner FROM pg_namespace
       WHERE nspname=$1 AND nspname !~ '^pg_' AND nspname <> 'information_schema'`,
@@ -226,18 +294,27 @@ async function validateRoleAuthority(client, schema, configuration, manifest, en
   );
   if (namespace.rowCount !== 1 || namespace.rows[0].nspname !== schema)
     throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const queriedRoleNames = [
+    GROUP_M04,
+    GROUP_WRITER,
+    configuration.m04LoginRole,
+    configuration.m01M02LoginRole,
+    ...(m06OverlayManifest !== undefined ? [GROUP_M06_READER, configuration.m06ApiLoginRole] : []),
+  ];
   const roles = await client.query(
     `SELECT oid,rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication
        FROM pg_roles WHERE rolname=ANY($1::text[]) ORDER BY rolname`,
-    [[GROUP_M04, GROUP_WRITER, configuration.m04LoginRole, configuration.m01M02LoginRole]],
+    [queriedRoleNames],
   );
-  if (roles.rowCount !== 4) throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
+  if (roles.rowCount !== queriedRoleNames.length)
+    throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
   const byName = new Map(roles.rows.map((role) => [role.rolname, role]));
   await validateExactAclClosure(
     client,
     namespace.rows[0].oid,
     schema,
     manifest,
+    m06OverlayManifest,
     byName,
     configuration,
   );
@@ -521,6 +598,426 @@ async function validateRoleAuthority(client, schema, configuration, manifest, en
   }
 }
 
+async function validateM06SchemaAndAuthority(client, schema, configuration, m06Migration, env) {
+  const m06ActualCatalog = await readSchemaCatalog(client, "ai_ark_m06");
+  const m06ExpectedCatalog = await expectedM06SchemaCatalog(client, m06Migration, schema, {
+    apiLoginRole: configuration.m06ApiLoginRole,
+    projectionLoginRole: configuration.m06ProjectionLoginRole,
+  });
+  if (JSON.stringify(m06ActualCatalog) !== JSON.stringify(m06ExpectedCatalog))
+    throw new Error("M06_SCHEMA_CATALOG_DRIFT");
+
+  const m06Tables = await client.query(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema='ai_ark_m06' AND table_type='BASE TABLE'
+      ORDER BY table_name COLLATE "C"`,
+  );
+  const expectedM06TableNames = [...m06AllTables].sort(compareUtf8);
+  if (
+    JSON.stringify(m06Tables.rows.map(({ table_name }) => table_name)) !==
+    JSON.stringify(expectedM06TableNames)
+  )
+    throw new Error("M06_SCHEMA_CATALOG_DRIFT");
+
+  const m06Triggers = await client.query(
+    `SELECT c.relname AS event_object_table,
+            bool_or(pg_get_triggerdef(t.oid,true) ~ 'BEFORE .*\\mUPDATE\\M') AS has_update,
+            bool_or(pg_get_triggerdef(t.oid,true) ~ 'BEFORE .*\\mDELETE\\M') AS has_delete,
+            bool_or(pg_get_triggerdef(t.oid,true) ~ 'BEFORE .*\\mTRUNCATE\\M') AS has_truncate
+       FROM pg_trigger t
+       JOIN pg_class c ON c.oid=t.tgrelid
+       JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='ai_ark_m06' AND NOT t.tgisinternal AND c.relname=ANY($1::text[])
+      GROUP BY c.relname`,
+    [m06AllTables],
+  );
+  const triggerMap = new Map(m06Triggers.rows.map((row) => [row.event_object_table, row]));
+  for (const table of m06AllTables) {
+    const row = triggerMap.get(table);
+    if (!row?.has_update || !row.has_delete || !row.has_truncate)
+      throw new Error("M06_IMMUTABILITY_TRIGGER_DRIFT");
+  }
+
+  const seededGuard = await client.query(
+    "SELECT id FROM ai_ark_m06.global_auth_guard WHERE id='global-auth'",
+  );
+  const seededHead = await client.query(
+    "SELECT scope_kind,scope_id FROM ai_ark_m06.audit_chain_heads WHERE scope_kind='GLOBAL_AUTH' AND scope_id='global-auth'",
+  );
+  if (seededGuard.rowCount !== 1 || seededHead.rowCount !== 1)
+    throw new Error("M06_SCHEMA_CATALOG_DRIFT");
+
+  const m06Namespace = await client.query(
+    "SELECT oid,nspname,nspowner::text owner_oid FROM pg_namespace WHERE nspname='ai_ark_m06'",
+  );
+  if (m06Namespace.rowCount !== 1) throw new Error("M06_SCHEMA_CATALOG_DRIFT");
+  const m06NamespaceOid = m06Namespace.rows[0].oid;
+  const m06OwnerOid = m06Namespace.rows[0].owner_oid;
+
+  const m06Roles = await client.query(
+    `SELECT oid::text oid,rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication
+       FROM pg_roles WHERE rolname=ANY($1::text[]) ORDER BY rolname`,
+    [
+      [
+        GROUP_M06_API,
+        GROUP_M06_READER,
+        GROUP_M06_PROJECTION,
+        configuration.m06ApiLoginRole,
+        configuration.m06ProjectionLoginRole,
+      ],
+    ],
+  );
+  if (m06Roles.rowCount !== 5) throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  const roleByName = new Map(m06Roles.rows.map((role) => [role.rolname, role]));
+  for (const group of [GROUP_M06_API, GROUP_M06_READER, GROUP_M06_PROJECTION]) {
+    const role = roleByName.get(group);
+    if (
+      role?.rolcanlogin !== false ||
+      role.rolsuper ||
+      role.rolbypassrls ||
+      role.rolcreaterole ||
+      role.rolcreatedb ||
+      role.rolreplication ||
+      role.oid === m06OwnerOid
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+  for (const login of [configuration.m06ApiLoginRole, configuration.m06ProjectionLoginRole]) {
+    const role = roleByName.get(login);
+    if (
+      role?.rolcanlogin !== true ||
+      role.rolsuper ||
+      role.rolbypassrls ||
+      role.rolcreaterole ||
+      role.rolcreatedb ||
+      role.rolreplication ||
+      role.oid === m06OwnerOid
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+
+  // Verify exact inbound and outbound role memberships for M06 groups and logins
+  for (const [group, expectedLogin] of [
+    [GROUP_M06_API, configuration.m06ApiLoginRole],
+    [GROUP_M06_READER, configuration.m06ApiLoginRole],
+    [GROUP_M06_PROJECTION, configuration.m06ProjectionLoginRole],
+  ]) {
+    const inbound = await client.query(
+      `WITH RECURSIVE inheritors(oid) AS (
+         SELECT oid FROM pg_roles WHERE rolname=$1
+         UNION SELECT m.member FROM pg_auth_members m JOIN inheritors prior ON prior.oid=m.roleid
+          WHERE m.inherit_option OR m.set_option
+       ) SELECT rolname FROM inheritors JOIN pg_roles USING(oid) ORDER BY rolname COLLATE "C"`,
+      [group],
+    );
+    const expectedList = [group, expectedLogin].sort(compareUtf8).join(",");
+    if (inbound.rows.map(({ rolname }) => rolname).join(",") !== expectedList)
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+  const directM06 = await client.query(
+    `SELECT parent.rolname parent_name,member.rolname member_name,m.inherit_option,m.admin_option
+       FROM pg_auth_members m
+       JOIN pg_roles parent ON parent.oid=m.roleid
+       JOIN pg_roles member ON member.oid=m.member
+      WHERE member.rolname=ANY($1::text[])`,
+    [[configuration.m06ApiLoginRole, configuration.m06ProjectionLoginRole]],
+  );
+  const expectedDirectPairs = new Set([
+    `${configuration.m06ApiLoginRole}->${GROUP_M06_API}`,
+    `${configuration.m06ApiLoginRole}->${GROUP_M06_READER}`,
+    `${configuration.m06ProjectionLoginRole}->${GROUP_M06_PROJECTION}`,
+  ]);
+  if (
+    directM06.rowCount !== 3 ||
+    directM06.rows.some(
+      (row) =>
+        !row.inherit_option ||
+        row.admin_option ||
+        !expectedDirectPairs.delete(`${row.member_name}->${row.parent_name}`),
+    ) ||
+    expectedDirectPairs.size !== 0
+  )
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+
+  for (const [login, expectedReachable] of [
+    [
+      configuration.m06ApiLoginRole,
+      [configuration.m06ApiLoginRole, GROUP_M06_API, GROUP_M06_READER],
+    ],
+    [
+      configuration.m06ProjectionLoginRole,
+      [configuration.m06ProjectionLoginRole, GROUP_M06_PROJECTION],
+    ],
+  ]) {
+    const outbound = await client.query(
+      `WITH RECURSIVE reachable(oid) AS (
+         SELECT oid FROM pg_roles WHERE rolname=$1
+         UNION SELECT m.roleid FROM pg_auth_members m JOIN reachable prior ON prior.oid=m.member
+          WHERE m.inherit_option OR m.set_option
+       ) SELECT r.rolname,(r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication) elevated
+           FROM reachable JOIN pg_roles r USING(oid) ORDER BY r.rolname COLLATE "C"`,
+      [login],
+    );
+    if (
+      outbound.rows.some(({ elevated }) => elevated) ||
+      outbound.rows.map(({ rolname }) => rolname).join(",") !==
+        [...expectedReachable].sort(compareUtf8).join(",")
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+
+  // Exact table/schema/function ACL closure on ai_ark_m06
+  const cell = (kind, name, grantee, privilege) => JSON.stringify([kind, name, grantee, privilege]);
+  const expectedAcl = new Set();
+  const expectedColumnAcl = new Set();
+  const apiOid = roleByName.get(GROUP_M06_API).oid;
+  const projectionOid = roleByName.get(GROUP_M06_PROJECTION).oid;
+  expectedAcl.add(cell("schema", "ai_ark_m06", apiOid, "USAGE"));
+  expectedAcl.add(cell("schema", "ai_ark_m06", projectionOid, "USAGE"));
+  for (const relation of m06Migration.manifest.api.groups[0].relations) {
+    for (const op of relation.operations)
+      expectedAcl.add(cell("relation", relation.name, apiOid, op));
+    for (const col of relation.updateColumns)
+      expectedColumnAcl.add(cell("column", `${relation.name}.${col}`, apiOid, "UPDATE"));
+  }
+  for (const relation of m06Migration.manifest.projection.groups[0].relations) {
+    for (const op of relation.operations)
+      expectedAcl.add(cell("relation", relation.name, projectionOid, op));
+    for (const col of relation.updateColumns)
+      expectedColumnAcl.add(cell("column", `${relation.name}.${col}`, projectionOid, "UPDATE"));
+  }
+
+  const actualM06Acl = await client.query(
+    `SELECT 'schema' kind,n.nspname name,n.nspowner::text owner_oid,
+            acl.grantee::text grantee_oid,acl.grantor::text grantor_oid,
+            acl.privilege_type privilege,acl.is_grantable grantable
+       FROM pg_namespace n,
+            LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) acl
+      WHERE n.oid=$1::oid
+     UNION ALL
+     SELECT CASE WHEN c.relkind='S' THEN 'sequence' ELSE 'relation' END kind,
+            c.relname name,c.relowner::text owner_oid,
+            acl.grantee::text grantee_oid,acl.grantor::text grantor_oid,
+            acl.privilege_type privilege,acl.is_grantable grantable
+       FROM pg_class c,
+            LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) acl
+      WHERE c.relnamespace=$1::oid AND c.relkind IN ('r','p','S')
+     UNION ALL
+     SELECT 'function' kind,
+            p.proname||'('||replace(oidvectortypes(p.proargtypes),', ', ',')||')' name,
+            p.proowner::text owner_oid,acl.grantee::text grantee_oid,
+            acl.grantor::text grantor_oid,acl.privilege_type privilege,
+            acl.is_grantable grantable
+       FROM pg_proc p,
+            LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+      WHERE p.pronamespace=$1::oid`,
+    [m06NamespaceOid],
+  );
+  for (const row of actualM06Acl.rows) {
+    if (row.owner_oid !== m06OwnerOid) throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+    if (row.grantee_oid === row.owner_oid) continue;
+    if (
+      row.grantable ||
+      row.grantor_oid !== row.owner_oid ||
+      !expectedAcl.delete(cell(row.kind, row.name, row.grantee_oid, row.privilege))
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+  if (expectedAcl.size !== 0) throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+
+  const actualM06ColumnAcl = await client.query(
+    `SELECT c.relname relation,a.attname column_name,c.relowner::text owner_oid,
+            acl.grantee::text grantee_oid,acl.grantor::text grantor_oid,
+            acl.privilege_type privilege,acl.is_grantable grantable
+       FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid,
+            LATERAL aclexplode(a.attacl) acl
+      WHERE c.relnamespace=$1::oid AND a.attnum>0 AND NOT a.attisdropped`,
+    [m06NamespaceOid],
+  );
+  for (const row of actualM06ColumnAcl.rows) {
+    if (row.owner_oid !== m06OwnerOid) throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+    if (row.grantee_oid === row.owner_oid) continue;
+    if (
+      row.grantable ||
+      row.grantor_oid !== row.owner_oid ||
+      !expectedColumnAcl.delete(
+        cell("column", `${row.relation}.${row.column_name}`, row.grantee_oid, row.privilege),
+      )
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  }
+  if (expectedColumnAcl.size !== 0) throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+
+  // Actual-LOGIN runtime checks for ai_ark_m06_api_login and ai_ark_m06_projection_login
+  const schemaIdentifier = quoteDatabaseIdentifier(schema);
+  const apiUrl = runtimeConnectionUrl(
+    env,
+    configuration.databaseUrl,
+    configuration.m06ApiLoginRole,
+    "AI_ARK_M06_API_DATABASE_RUNTIME_URL",
+  );
+  const apiClient = new Client({ connectionString: apiUrl });
+  try {
+    await apiClient.connect();
+    const session = (
+      await apiClient.query(
+        `SELECT session_user,current_user,
+                has_schema_privilege(current_user,'ai_ark_m06','USAGE') m06_usage,
+                has_schema_privilege(current_user,'ai_ark_m06','CREATE') m06_create,
+                has_schema_privilege(current_user,$1,'USAGE') pred_usage,
+                has_schema_privilege(current_user,$1,'CREATE') pred_create,
+                has_schema_privilege(current_user,'ai_ark_m05','USAGE') m05_usage,
+                has_function_privilege(current_user,$2,'EXECUTE') shared_exec,
+                has_function_privilege(current_user,$3,'EXECUTE') exclusive_exec,
+                has_function_privilege(current_user,$4,'EXECUTE') bump_exec`,
+        [
+          schema,
+          `${schemaIdentifier}.${FENCE_FUNCTIONS[0]}`,
+          `${schemaIdentifier}.${FENCE_FUNCTIONS[1]}`,
+          `${schemaIdentifier}.${FENCE_FUNCTIONS[2]}`,
+        ],
+      )
+    ).rows[0];
+    if (
+      session?.session_user !== configuration.m06ApiLoginRole ||
+      session.current_user !== configuration.m06ApiLoginRole ||
+      !session.m06_usage ||
+      session.m06_create ||
+      !session.pred_usage ||
+      session.pred_create ||
+      session.m05_usage ||
+      !session.shared_exec ||
+      session.exclusive_exec ||
+      session.bump_exec
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+    const overlayRelations = new Set(
+      m06Migration.manifest.identityReadOverlay.groups[0].relations.map(({ name }) => name),
+    );
+    const predPrivs = await apiClient.query(
+      `SELECT c.relname,
+              has_table_privilege(current_user,c.oid,'SELECT') can_select,
+              has_table_privilege(current_user,c.oid,'INSERT') can_insert,
+              has_table_privilege(current_user,c.oid,'UPDATE') can_update,
+              has_table_privilege(current_user,c.oid,'DELETE') can_delete,
+              has_table_privilege(current_user,c.oid,'TRUNCATE') can_truncate,
+              has_table_privilege(current_user,c.oid,'REFERENCES') can_references,
+              has_table_privilege(current_user,c.oid,'TRIGGER') can_trigger
+         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relkind IN ('r','p')`,
+      [schema],
+    );
+    if (
+      predPrivs.rows.some(
+        (r) =>
+          r.can_select !== overlayRelations.has(r.relname) ||
+          r.can_insert ||
+          r.can_update ||
+          r.can_delete ||
+          r.can_truncate ||
+          r.can_references ||
+          r.can_trigger,
+      )
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith("M06_") || error.message.startsWith("M04_"))
+    )
+      throw error;
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT", { cause: error });
+  } finally {
+    await apiClient.end().catch(() => undefined);
+  }
+
+  const projectionUrl = runtimeConnectionUrl(
+    env,
+    configuration.databaseUrl,
+    configuration.m06ProjectionLoginRole,
+    "AI_ARK_M06_PROJECTION_DATABASE_RUNTIME_URL",
+  );
+  const projClient = new Client({ connectionString: projectionUrl });
+  try {
+    await projClient.connect();
+    const session = (
+      await projClient.query(
+        `SELECT session_user,current_user,
+                has_schema_privilege(current_user,'ai_ark_m06','USAGE') m06_usage,
+                has_schema_privilege(current_user,'ai_ark_m06','CREATE') m06_create,
+                has_schema_privilege(current_user,$1,'USAGE') pred_usage,
+                has_schema_privilege(current_user,'ai_ark_m05','USAGE') m05_usage`,
+        [schema],
+      )
+    ).rows[0];
+    if (
+      session?.session_user !== configuration.m06ProjectionLoginRole ||
+      session.current_user !== configuration.m06ProjectionLoginRole ||
+      !session.m06_usage ||
+      session.m06_create ||
+      session.pred_usage ||
+      session.m05_usage
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+    const projPrivs = await projClient.query(
+      `SELECT c.relname,
+              has_table_privilege(current_user,c.oid,'SELECT') can_select,
+              has_table_privilege(current_user,c.oid,'INSERT') can_insert,
+              has_table_privilege(current_user,c.oid,'UPDATE') can_update,
+              has_table_privilege(current_user,c.oid,'DELETE') can_delete,
+              has_table_privilege(current_user,c.oid,'TRUNCATE') can_truncate,
+              has_table_privilege(current_user,c.oid,'REFERENCES') can_references,
+              has_table_privilege(current_user,c.oid,'TRIGGER') can_trigger
+         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='ai_ark_m06' AND c.relkind IN ('r','p')`,
+    );
+    if (
+      projPrivs.rowCount !== 24 ||
+      projPrivs.rows.some((r) => {
+        if (r.relname === "outbox_events")
+          return (
+            !r.can_select ||
+            r.can_insert ||
+            r.can_update ||
+            r.can_delete ||
+            r.can_truncate ||
+            r.can_references ||
+            r.can_trigger
+          );
+        if (r.relname === "outbox_delivery")
+          return (
+            !r.can_select ||
+            !r.can_insert ||
+            r.can_update ||
+            r.can_delete ||
+            r.can_truncate ||
+            r.can_references ||
+            r.can_trigger
+          );
+        return (
+          r.can_select ||
+          r.can_insert ||
+          r.can_update ||
+          r.can_delete ||
+          r.can_truncate ||
+          r.can_references ||
+          r.can_trigger
+        );
+      })
+    )
+      throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith("M06_") || error.message.startsWith("M04_"))
+    )
+      throw error;
+    throw new Error("M06_DATABASE_ROLE_AUTHORITY_DRIFT", { cause: error });
+  } finally {
+    await projClient.end().catch(() => undefined);
+  }
+}
+
 export async function validate(env = process.env) {
   const migrations = await loadMigrations();
   const configuration = databaseConfiguration(env);
@@ -570,7 +1067,15 @@ export async function validate(env = process.env) {
       [schema],
     );
     if (semanticIndex.rowCount !== 1) throw new Error("M04_SCHEMA_INDEX_DRIFT");
-    await validateRoleAuthority(client, schema, configuration, migrations[2].manifest, env);
+    const m06Migration = migrations[4];
+    await validateRoleAuthority(
+      client,
+      schema,
+      configuration,
+      migrations[2].manifest,
+      m06Migration?.manifest?.identityReadOverlay,
+      env,
+    );
     const m05ActualCatalog = await readSchemaCatalog(client, "ai_ark_m05");
     const m05ExpectedCatalog = await expectedM05SchemaCatalog(
       client,
@@ -621,9 +1126,7 @@ export async function validate(env = process.env) {
        ) SELECT rolname FROM inheritors JOIN pg_roles USING(oid) ORDER BY rolname COLLATE "C"`,
       [GROUP_M05],
     );
-    const expectedM05RoleList = [GROUP_M05, configuration.m05LoginRole]
-      .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-      .join(",");
+    const expectedM05RoleList = [GROUP_M05, configuration.m05LoginRole].sort(compareUtf8).join(",");
     if (m05InboundClosure.rows.map(({ rolname }) => rolname).join(",") !== expectedM05RoleList)
       throw new Error("M04_DATABASE_ROLE_AUTHORITY_DRIFT");
     const m05OutboundClosure = await client.query(
@@ -694,10 +1197,14 @@ export async function validate(env = process.env) {
     } finally {
       await m05Runtime.end().catch(() => undefined);
     }
+    if (m06Migration !== undefined) {
+      await validateM06SchemaAndAuthority(client, schema, configuration, m06Migration, env);
+    }
     return {
       migrations: migrations.length,
       tables: requiredTables.length,
       immutableTables: immutableTables.length,
+      m06Tables: m06AllTables.length,
     };
   } finally {
     await client.end();
@@ -708,7 +1215,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const result = await validate();
     console.log(
-      `Database schema valid: ${result.migrations} migrations, ${result.tables} M04 tables.`,
+      `Database schema valid: ${result.migrations} migrations, ${result.tables} M04 tables, ${result.m06Tables} M06 tables.`,
     );
   } catch (error) {
     console.error(safeDatabaseErrorCode(error, "M04_DATABASE_VALIDATION_FAILED"));
